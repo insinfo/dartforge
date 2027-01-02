@@ -90,7 +90,9 @@ fn system_message(c: i32) -> String {
 fn system_message(c: i32) -> String {
     let text = std::io::Error::from_raw_os_error(c).to_string();
     let suffix = format!(" (os error {c})");
-    text.strip_suffix(&suffix).map(str::to_string).unwrap_or(text)
+    text.strip_suffix(&suffix)
+        .map(str::to_string)
+        .unwrap_or(text)
 }
 
 /// An operating system error, like the VM's `OSError` (`bin/utils.h`): the code and
@@ -104,20 +106,29 @@ struct OsError {
 impl OsError {
     /// The error of system code `c`.
     fn from_code(c: i32) -> OsError {
-        OsError { code: i64::from(c), message: system_message(c) }
+        OsError {
+            code: i64::from(c),
+            message: system_message(c),
+        }
     }
 
     /// The error of a `std` operation (which carries the system code).
     fn of(e: &std::io::Error) -> OsError {
         match e.raw_os_error() {
             Some(c) => OsError::from_code(c),
-            None => OsError { code: -1, message: e.to_string() },
+            None => OsError {
+                code: -1,
+                message: e.to_string(),
+            },
         }
     }
 
     /// The `OSError(-1, "Invalid argument", kUnknown)` of the VM's natives.
     fn invalid_argument() -> OsError {
-        OsError { code: -1, message: "Invalid argument".to_string() }
+        OsError {
+            code: -1,
+            message: "Invalid argument".to_string(),
+        }
     }
 
     /// Dart's `OSError` (`DartUtils::NewDartOSError`), through the `dart:io`
@@ -128,7 +139,10 @@ impl OsError {
         };
         // SAFETY: registered by the overlay's `dart:io` library with the signature
         // (`String`, `int`) → `OSError`.
-        let g = { let dart_target: usize = f; move |a0: i64, a1: i64| -> i64 { dart_r2(dart_target, a0, a1) } };
+        let g = {
+            let dart_target: usize = f;
+            move |a0: i64, a1: i64| -> i64 { dart_r2(dart_target, a0, a1) }
+        };
         let message = allocate_str(&self.message);
         with_roots(&[message], || g(message, self.code))
     }
@@ -193,7 +207,6 @@ fn dart_int64s(value_list: &[i64]) -> i64 {
     dart_typed_from_bytes(TYPE_INT64, &bytes)
 }
 
-
 /// The Dart value of a result: the `Ok` through `f`, the error as an `OSError`.
 fn dart_or_error<T>(r: IoResult<T>, f: impl FnOnce(T) -> i64) -> i64 {
     match r {
@@ -211,7 +224,6 @@ fn dart_true_or_error(r: IoResult<()>) -> i64 {
 fn dart_null_or_error(r: IoResult<()>) -> i64 {
     dart_or_error(r, |()| 0)
 }
-
 
 // ---------------------------------------------------------------------------
 // Paths.
@@ -241,7 +253,10 @@ fn bytes_from_value_list(heap: &Heap, h: i64) -> Vec<u8> {
 /// are refused. Every name passes here before any system call.
 fn checked_name(b: &[u8]) -> IoResult<&[u8]> {
     if b.contains(&0) {
-        return Err(OsError { code: -1, message: "file name contained an unexpected NUL byte".to_string() });
+        return Err(OsError {
+            code: -1,
+            message: "file name contained an unexpected NUL byte".to_string(),
+        });
     }
     Ok(b)
 }
@@ -261,7 +276,6 @@ fn path_bytes(raw: i64) -> IoResult<Vec<u8>> {
     let b = typed_list_bytes(raw).unwrap_or_default();
     Ok(checked_raw_name(&b)?.to_vec())
 }
-
 
 /// The bytes of a system path (the inverse of [`path_from_bytes`]).
 #[cfg(unix)]
@@ -291,7 +305,12 @@ fn utf8_of_string(s: i64) -> Vec<u8> {
     if s == 0 {
         return Vec::new();
     }
-    HEAP.with(|h| h.borrow().text(s).map(|t| t.to_vm_utf8()).unwrap_or_default())
+    HEAP.with(|h| {
+        h.borrow()
+            .text(s)
+            .map(|t| t.to_vm_utf8())
+            .unwrap_or_default()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -336,7 +355,9 @@ struct NativeFile {
 impl NativeFile {
     /// Creates the file with one reference and returns its pointer.
     fn new(descriptor: i64) -> i64 {
-        Arc::into_raw(Arc::new(NativeFile { descriptor: AtomicI64::new(descriptor) })) as i64
+        Arc::into_raw(Arc::new(NativeFile {
+            descriptor: AtomicI64::new(descriptor),
+        })) as i64
     }
 
     /// The file of pointer `p`, borrowed from whoever has the reference.
@@ -379,7 +400,10 @@ impl NativeFile {
     }
 
     /// Operates on the file through `std::fs::File`, without transferring the descriptor.
-    fn with_file<R>(&self, f: impl FnOnce(&mut std::fs::File) -> std::io::Result<R>) -> IoResult<R> {
+    fn with_file<R>(
+        &self,
+        f: impl FnOnce(&mut std::fs::File) -> std::io::Result<R>,
+    ) -> IoResult<R> {
         let d = self.descriptor();
         if d == CLOSED_DESCRIPTOR {
             return Err(OsError::from_code(os_code::INVALID));
@@ -391,10 +415,12 @@ impl NativeFile {
     /// `File::Read`: one read (repeated only on interruption by a signal).
     fn do_read(&self, dest: &mut [u8]) -> IoResult<usize> {
         use std::io::Read;
-        self.with_file(|f| loop {
-            match f.read(dest) {
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                r => return r,
+        self.with_file(|f| {
+            loop {
+                match f.read(dest) {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    r => return r,
+                }
             }
         })
     }
@@ -417,7 +443,8 @@ impl NativeFile {
 
     fn set_position(&self, p: i64) -> IoResult<()> {
         use std::io::Seek;
-        self.with_file(|f| f.seek(std::io::SeekFrom::Start(p as u64))).map(|_| ())
+        self.with_file(|f| f.seek(std::io::SeekFrom::Start(p as u64)))
+            .map(|_| ())
     }
 
     fn truncate_file(&self, n: i64) -> IoResult<()> {
@@ -461,7 +488,9 @@ impl NativeFile {
     /// becomes `/dev/null` (the VM does the same, so that the process does not write
     /// to a descriptor that another `open` would reuse).
     fn do_close(&self) {
-        let d = self.descriptor.swap(CLOSED_DESCRIPTOR, AtomicOrdering::AcqRel);
+        let d = self
+            .descriptor
+            .swap(CLOSED_DESCRIPTOR, AtomicOrdering::AcqRel);
         if d == CLOSED_DESCRIPTOR {
             return;
         }
@@ -588,8 +617,18 @@ fn lock_descriptor(d: i64, ty: i64, start: i64, end: i64) -> IoResult<()> {
         LOCK_EXCLUSIVE | LOCK_EXCLUSIVE_BLOCKING => F_WRLCK,
         _ => return Err(OsError::invalid_argument()),
     };
-    let fl = Flock { l_type, l_whence: 0, l_start: start, l_len: if end == -1 { 0 } else { end - start }, l_pid: 0 };
-    let cmd = if matches!(ty, LOCK_SHARED_BLOCKING | LOCK_EXCLUSIVE_BLOCKING) { F_SETLKW } else { F_SETLK };
+    let fl = Flock {
+        l_type,
+        l_whence: 0,
+        l_start: start,
+        l_len: if end == -1 { 0 } else { end - start },
+        l_pid: 0,
+    };
+    let cmd = if matches!(ty, LOCK_SHARED_BLOCKING | LOCK_EXCLUSIVE_BLOCKING) {
+        F_SETLKW
+    } else {
+        F_SETLK
+    };
     fcntl_lock(d, cmd, &fl as *const Flock as *const std::ffi::c_void)
 }
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -613,8 +652,18 @@ fn lock_descriptor(d: i64, ty: i64, start: i64, end: i64) -> IoResult<()> {
         LOCK_EXCLUSIVE | LOCK_EXCLUSIVE_BLOCKING => F_WRLCK,
         _ => return Err(OsError::invalid_argument()),
     };
-    let fl = Flock { l_start: start, l_len: if end == -1 { 0 } else { end - start }, l_pid: 0, l_type, l_whence: 0 };
-    let cmd = if matches!(ty, LOCK_SHARED_BLOCKING | LOCK_EXCLUSIVE_BLOCKING) { F_SETLKW } else { F_SETLK };
+    let fl = Flock {
+        l_start: start,
+        l_len: if end == -1 { 0 } else { end - start },
+        l_pid: 0,
+        l_type,
+        l_whence: 0,
+    };
+    let cmd = if matches!(ty, LOCK_SHARED_BLOCKING | LOCK_EXCLUSIVE_BLOCKING) {
+        F_SETLKW
+    } else {
+        F_SETLK
+    };
     fcntl_lock(d, cmd, &fl as *const Flock as *const std::ffi::c_void)
 }
 #[cfg(unix)]
@@ -645,12 +694,29 @@ fn lock_descriptor(d: i64, ty: i64, start: i64, end: i64) -> IoResult<()> {
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn LockFileEx(h: *mut std::ffi::c_void, flags: u32, r: u32, low: u32, high: u32, o: *mut Overlapped) -> i32;
-        fn UnlockFileEx(h: *mut std::ffi::c_void, r: u32, low: u32, high: u32, o: *mut Overlapped) -> i32;
+        fn LockFileEx(
+            h: *mut std::ffi::c_void,
+            flags: u32,
+            r: u32,
+            low: u32,
+            high: u32,
+            o: *mut Overlapped,
+        ) -> i32;
+        fn UnlockFileEx(
+            h: *mut std::ffi::c_void,
+            r: u32,
+            low: u32,
+            high: u32,
+            o: *mut Overlapped,
+        ) -> i32;
     }
     const LOCKFILE_FAIL_IMMEDIATELY: u32 = 1;
     const LOCKFILE_EXCLUSIVE_LOCK: u32 = 2;
-    let length: u64 = if end == -1 { u64::MAX } else { (end - start) as u64 };
+    let length: u64 = if end == -1 {
+        u64::MAX
+    } else {
+        (end - start) as u64
+    };
     let mut o = Overlapped {
         internal: 0,
         internal_high: 0,
@@ -666,7 +732,14 @@ fn lock_descriptor(d: i64, ty: i64, start: i64, end: i64) -> IoResult<()> {
             LOCK_UNLOCK => UnlockFileEx(h, 0, low, high, &mut o),
             LOCK_SHARED => LockFileEx(h, LOCKFILE_FAIL_IMMEDIATELY, 0, low, high, &mut o),
             LOCK_SHARED_BLOCKING => LockFileEx(h, 0, 0, low, high, &mut o),
-            LOCK_EXCLUSIVE => LockFileEx(h, LOCKFILE_FAIL_IMMEDIATELY | LOCKFILE_EXCLUSIVE_LOCK, 0, low, high, &mut o),
+            LOCK_EXCLUSIVE => LockFileEx(
+                h,
+                LOCKFILE_FAIL_IMMEDIATELY | LOCKFILE_EXCLUSIVE_LOCK,
+                0,
+                low,
+                high,
+                &mut o,
+            ),
             LOCK_EXCLUSIVE_BLOCKING => LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, low, high, &mut o),
             _ => return Err(OsError::invalid_argument()),
         }
@@ -735,7 +808,11 @@ fn metadata_kind(m: &std::fs::Metadata) -> i64 {
 
 /// `File::GetType`.
 fn path_type(p: &std::path::Path, follow_links_flag: bool) -> i64 {
-    let m = if follow_links_flag { std::fs::metadata(p) } else { std::fs::symlink_metadata(p) };
+    let m = if follow_links_flag {
+        std::fs::metadata(p)
+    } else {
+        std::fs::symlink_metadata(p)
+    };
     m.map_or(TYPE_NOT_FOUND, |m| metadata_kind(&m))
 }
 
@@ -769,7 +846,11 @@ fn open_file(p: &std::path::Path, dart_mode: i64) -> IoResult<i64> {
         #[cfg(windows)]
         let accepted = !t.is_dir();
         if !accepted {
-            return Err(OsError::from_code(if t.is_dir() { os_code::IS_DIRECTORY } else { os_code::NOT_FOUND }));
+            return Err(OsError::from_code(if t.is_dir() {
+                os_code::IS_DIRECTORY
+            } else {
+                os_code::NOT_FOUND
+            }));
         }
     }
     let mut o = std::fs::OpenOptions::new();
@@ -782,6 +863,13 @@ fn open_file(p: &std::path::Path, dart_mode: i64) -> IoResult<i64> {
     }
     if truncate_file {
         o.truncate(true);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, as the `_wopen` of the VM: while it is open,
+        // nobody deletes or renames the file.
+        o.share_mode(0x1 | 0x2);
     }
     let mut f = o.open(p)?;
     if (write_side || write_only) && !truncate_file {
@@ -813,7 +901,8 @@ fn create_file(p: &std::path::Path, exclusive: bool) -> IoResult<()> {
         const O_CREAT: i32 = 0x200;
         #[cfg(not(target_os = "linux"))]
         const O_EXCL: i32 = 0x800;
-        o.read(true).custom_flags(O_CREAT | if exclusive { O_EXCL } else { 0 });
+        o.read(true)
+            .custom_flags(O_CREAT | if exclusive { O_EXCL } else { 0 });
     }
     #[cfg(windows)]
     {
@@ -845,7 +934,10 @@ fn create_link(name: &std::path::Path, target: &std::path::Path) -> IoResult<()>
     {
         // Like the VM (`file_win.cc`): a directory link if the target, resolved from
         // the link's folder, is a directory.
-        let base = name.parent().map(|d| d.join(target)).unwrap_or_else(|| target.to_path_buf());
+        let base = name
+            .parent()
+            .map(|d| d.join(target))
+            .unwrap_or_else(|| target.to_path_buf());
         if std::fs::metadata(&base).is_ok_and(|m| m.is_dir()) {
             std::os::windows::fs::symlink_dir(target, name)?;
         } else {
@@ -895,13 +987,57 @@ fn rename_link(of: &std::path::Path, to: &std::path::Path) -> IoResult<()> {
     Ok(std::fs::rename(of, to)?)
 }
 
-/// `File::Copy`: the destination is created with the source's mode; if the copy
-/// fails, the partial destination is deleted.
+/// `File::Copy`.
 fn copy_file(of: &std::path::Path, to: &std::path::Path) -> IoResult<()> {
     let ty = path_type(of, true);
     if !is_file_type(ty) {
         return Err(type_error(ty));
     }
+    copy_contents(of, to)
+}
+
+/// As the VM on Windows (`file_win.cc`): the copy is made beside the destination and then
+/// takes its place. A destination that is open cannot leave, and the copy fails.
+#[cfg(windows)]
+fn copy_contents(of: &std::path::Path, to: &std::path::Path) -> IoResult<()> {
+    use std::hash::{BuildHasher, Hasher};
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileW(of: *const u16, to: *const u16) -> i32;
+    }
+    let folder = to.parent().filter(|p| !p.as_os_str().is_empty());
+    // The canonical folder is an extended path, which has no limit of length.
+    let folder = std::fs::canonicalize(folder.unwrap_or(std::path::Path::new("."))).ok();
+    let random = std::hash::RandomState::new().build_hasher().finish() as u32;
+    let places = folder
+        .zip(to.file_name())
+        .map(|(folder, name)| (folder.join(format!("{random:x}")), folder.join(name)));
+    let Some((temporary, place)) =
+        places.filter(|(temporary, _)| std::fs::copy(of, temporary).is_ok())
+    else {
+        std::fs::copy(of, to)?;
+        return Ok(());
+    };
+    if file_exists(&place) {
+        // If it stays there, the move tells.
+        let _ = std::fs::remove_file(&place);
+    }
+    let wide = |p: &std::path::Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (from, place) = (wide(&temporary), wide(&place));
+    // SAFETY: the two texts end in zero and live during the call.
+    if unsafe { MoveFileW(from.as_ptr(), place.as_ptr()) } == 0 {
+        let error = OsError::of(&std::io::Error::last_os_error());
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// The destination is created with the source's mode; if the copy fails, the partial
+/// destination is deleted.
+#[cfg(not(windows))]
+fn copy_contents(of: &std::path::Path, to: &std::path::Path) -> IoResult<()> {
     let mut origin = std::fs::File::open(of)?;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).truncate(true).create(true);
@@ -948,7 +1084,11 @@ fn millis_of(t: std::time::SystemTime) -> i64 {
 
 fn instant_from_millis(ms: i64) -> std::time::SystemTime {
     let d = std::time::Duration::from_millis(ms.unsigned_abs());
-    if ms >= 0 { std::time::UNIX_EPOCH + d } else { std::time::UNIX_EPOCH - d }
+    if ms >= 0 {
+        std::time::UNIX_EPOCH + d
+    } else {
+        std::time::UNIX_EPOCH - d
+    }
 }
 
 /// `File::LastModified` / `LastAccessed`, in milliseconds (the VM multiplies the
@@ -963,7 +1103,11 @@ fn last_accessed(p: &std::path::Path) -> IoResult<i64> {
 
 /// `File::SetLastModified` / `SetLastAccessed`: changes one instant and keeps the
 /// other.
-fn change_instants(p: &std::path::Path, access: Option<i64>, modification: Option<i64>) -> IoResult<()> {
+fn change_instants(
+    p: &std::path::Path,
+    access: Option<i64>,
+    modification: Option<i64>,
+) -> IoResult<()> {
     let m = file_metadata(p)?;
     let times = std::fs::FileTimes::new()
         .set_accessed(access.map_or_else(|| m.accessed(), |ms| Ok(instant_from_millis(ms)))?)
@@ -1000,10 +1144,25 @@ fn statistics(p: &std::path::Path) -> IoResult<[i64; 6]> {
     {
         // The `st_mode` of `_wstat64`: type, read and write repeated for group and
         // others, execution on directories.
-        let read_write = if m.permissions().readonly() { 0o444 } else { 0o666 };
-        let mode = if m.is_dir() { 0o040000 | read_write | 0o111 } else { 0o100000 | read_write };
+        let read_write = if m.permissions().readonly() {
+            0o444
+        } else {
+            0o666
+        };
+        let mode = if m.is_dir() {
+            0o040000 | read_write | 0o111
+        } else {
+            0o100000 | read_write
+        };
         let ms = |t: std::io::Result<std::time::SystemTime>| t.map_or(0, millis_of);
-        Ok([ty, ms(m.created()), ms(m.modified()), ms(m.accessed()), mode, m.len() as i64])
+        Ok([
+            ty,
+            ms(m.created()),
+            ms(m.modified()),
+            ms(m.accessed()),
+            mode,
+            m.len() as i64,
+        ])
     }
 }
 
@@ -1074,7 +1233,10 @@ fn identical(a: &std::path::Path, b: &std::path::Path) -> IoResult<bool> {
         use std::os::windows::fs::OpenOptionsExt;
         use std::os::windows::io::AsRawHandle;
         // FILE_FLAG_BACKUP_SEMANTICS opens directories; without following the link.
-        let f = std::fs::OpenOptions::new().access_mode(0).custom_flags(0x0200_0000 | 0x0020_0000).open(p)?;
+        let f = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(0x0200_0000 | 0x0020_0000)
+            .open(p)?;
         let mut i = InfoKind::default();
         // SAFETY: the handle is valid while `f` lives.
         if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut i) } == 0 {
@@ -1163,12 +1325,17 @@ fn create_pipe() -> IoResult<(i64, i64)> {
 fn create_pipe() -> IoResult<(i64, i64)> {
     let (r, w) = std::io::pipe()?;
     use std::os::windows::io::IntoRawHandle;
-    Ok((r.into_raw_handle() as usize as i64, w.into_raw_handle() as usize as i64))
+    Ok((
+        r.into_raw_handle() as usize as i64,
+        w.into_raw_handle() as usize as i64,
+    ))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_LinkTarget(_ns: i64, raw: i64) -> i64 {
-    dart_or_error(raw_path(raw).and_then(|p| link_target(&p)), |b| dart_string_from_bytes(&b))
+    dart_or_error(raw_path(raw).and_then(|p| link_target(&p)), |b| {
+        dart_string_from_bytes(&b)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -1198,7 +1365,9 @@ pub extern "C" fn dartforge_native_File_Copy(_ns: i64, raw: i64, new: i64) -> i6
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_LengthFromPath(_ns: i64, raw: i64) -> i64 {
-    dart_or_error(raw_path(raw).and_then(|p| file_metadata(&p)), |m| dart_int(m.len() as i64))
+    dart_or_error(raw_path(raw).and_then(|p| file_metadata(&p)), |m| {
+        dart_int(m.len() as i64)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -1224,7 +1393,9 @@ pub extern "C" fn dartforge_native_File_SetLastAccessed(_ns: i64, raw: i64, ms: 
 /// `File_Open`: the pointer of the open file (an `int`) or the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Open(_ns: i64, raw: i64, mode: i64) -> i64 {
-    dart_or_error(raw_path(raw).and_then(|p| open_file(&p, mode)), |d| dart_int(NativeFile::new(d)))
+    dart_or_error(raw_path(raw).and_then(|p| open_file(&p, mode)), |d| {
+        dart_int(NativeFile::new(d))
+    })
 }
 
 /// `File_OpenStdio`: the file of standard input/output `fd`.
@@ -1256,17 +1427,24 @@ pub extern "C" fn dartforge_native_File_GetType(_ns: i64, raw: i64, follow: u8) 
 /// `File_Stat`: the `Int64List` of [`statistics`], or the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Stat(_ns: i64, file_path: i64) -> i64 {
-    dart_or_error(path_text(file_path).and_then(|p| statistics(&p)), |d| dart_int64s(&d))
+    dart_or_error(path_text(file_path).and_then(|p| statistics(&p)), |d| {
+        dart_int64s(&d)
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_AreIdentical(_ns: i64, a: i64, b: i64) -> i64 {
-    dart_or_error(path_text(a).and_then(|p| identical(&p, &path_text(b)?)), dart_bool)
+    dart_or_error(
+        path_text(a).and_then(|p| identical(&p, &path_text(b)?)),
+        dart_bool,
+    )
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_ResolveSymbolicLinks(_ns: i64, raw: i64) -> i64 {
-    dart_or_error(raw_path(raw).and_then(|p| canonical_path(&p)), |b| dart_string_from_bytes(&b))
+    dart_or_error(raw_path(raw).and_then(|p| canonical_path(&p)), |b| {
+        dart_string_from_bytes(&b)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1325,15 +1503,21 @@ pub extern "C" fn dartforge_native_File_Close(this: i64) -> i64 {
 /// `File_ReadByte`: the byte, -1 at the end, or the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_ReadByte(this: i64) -> i64 {
-    let Some(a) = receiver_file(this) else { return 0 };
+    let Some(a) = receiver_file(this) else {
+        return 0;
+    };
     let mut b = [0u8; 1];
-    dart_or_error(a.do_read(&mut b), |n| dart_int(if n == 1 { i64::from(b[0]) } else { -1 }))
+    dart_or_error(a.do_read(&mut b), |n| {
+        dart_int(if n == 1 { i64::from(b[0]) } else { -1 })
+    })
 }
 
 /// `File_WriteByte`: 1 or the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_WriteByte(this: i64, value: i64) -> i64 {
-    let Some(a) = receiver_file(this) else { return 0 };
+    let Some(a) = receiver_file(this) else {
+        return 0;
+    };
     let Some(v) = HEAP.with(|h| h.borrow().int_of(value)) else {
         return OsError::invalid_argument().to_dart();
     };
@@ -1344,7 +1528,9 @@ pub extern "C" fn dartforge_native_File_WriteByte(this: i64, value: i64) -> i64 
 /// than requested came) or the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Read(this: i64, n: i64) -> i64 {
-    let Some(a) = receiver_file(this) else { return 0 };
+    let Some(a) = receiver_file(this) else {
+        return 0;
+    };
     if n < 0 {
         return OsError::invalid_argument().to_dart();
     }
@@ -1355,7 +1541,15 @@ pub extern "C" fn dartforge_native_File_Read(this: i64, n: i64) -> i64 {
             buf.truncate(read_list);
             let base = dart_bytes(buf);
             let cid = crate::layout::cid::view(TYPE_UINT8, false);
-            with_roots(&[base], || dartforge_view_new(i64::from(cid), i64::from(TYPE_UINT8), base, 0, read_list as i64))
+            with_roots(&[base], || {
+                dartforge_view_new(
+                    i64::from(cid),
+                    i64::from(TYPE_UINT8),
+                    base,
+                    0,
+                    read_list as i64,
+                )
+            })
         }
         Err(e) => e.to_dart(),
     }
@@ -1364,8 +1558,15 @@ pub extern "C" fn dartforge_native_File_Read(this: i64, n: i64) -> i64 {
 /// `File_ReadInto(buffer, start, end)`: the bytes read, written into
 /// `buffer[start..]`, or the `OSError`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_File_ReadInto(this: i64, buffer: i64, start: i64, end: i64) -> i64 {
-    let Some(a) = receiver_file(this) else { return 0 };
+pub extern "C" fn dartforge_native_File_ReadInto(
+    this: i64,
+    buffer: i64,
+    start: i64,
+    end: i64,
+) -> i64 {
+    let Some(a) = receiver_file(this) else {
+        return 0;
+    };
     let end = HEAP.with(|h| h.borrow().int_of(end)).unwrap_or(start);
     let mut buf = vec![0u8; (end - start).max(0) as usize];
     match a.do_read(&mut buf) {
@@ -1405,49 +1606,73 @@ fn write_bytes_to_list(list: i64, start: usize, bytes: &[u8]) {
 
 /// `File_WriteFrom(buffer, start, end)`: `null` or the `OSError`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_File_WriteFrom(this: i64, buffer: i64, start: i64, end: i64) -> i64 {
-    let Some(a) = receiver_file(this) else { return 0 };
+pub extern "C" fn dartforge_native_File_WriteFrom(
+    this: i64,
+    buffer: i64,
+    start: i64,
+    end: i64,
+) -> i64 {
+    let Some(a) = receiver_file(this) else {
+        return 0;
+    };
     let bytes = typed_list_bytes(buffer).unwrap_or_default();
-    let end = HEAP.with(|h| h.borrow().int_of(end)).unwrap_or(bytes.len() as i64) as usize;
+    let end = HEAP
+        .with(|h| h.borrow().int_of(end))
+        .unwrap_or(bytes.len() as i64) as usize;
     let start = (start.max(0) as usize).min(end);
     dart_null_or_error(a.write_all_bytes(&bytes[start..end.min(bytes.len())]))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Position(this: i64) -> i64 {
-    let Some(a) = receiver_file(this) else { return 0 };
+    let Some(a) = receiver_file(this) else {
+        return 0;
+    };
     dart_or_error(a.cur_position(), dart_int)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_SetPosition(this: i64, p: i64) -> i64 {
-    let Some(a) = receiver_file(this) else { return 0 };
+    let Some(a) = receiver_file(this) else {
+        return 0;
+    };
     dart_true_or_error(a.set_position(p))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Truncate(this: i64, n: i64) -> i64 {
-    let Some(a) = receiver_file(this) else { return 0 };
+    let Some(a) = receiver_file(this) else {
+        return 0;
+    };
     dart_true_or_error(a.truncate_file(n))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Length(this: i64) -> i64 {
-    let Some(a) = receiver_file(this) else { return 0 };
+    let Some(a) = receiver_file(this) else {
+        return 0;
+    };
     dart_or_error(a.size(), dart_int)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Flush(this: i64) -> i64 {
-    let Some(a) = receiver_file(this) else { return 0 };
+    let Some(a) = receiver_file(this) else {
+        return 0;
+    };
     dart_true_or_error(a.sync_file())
 }
 
 /// `File_Lock(type, start, end)`: `true` or the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Lock(this: i64, ty: i64, start: i64, end: i64) -> i64 {
-    let Some(a) = receiver_file(this) else { return 0 };
-    if !(LOCK_UNLOCK..=LOCK_EXCLUSIVE_BLOCKING).contains(&ty) || start < 0 || (end != -1 && end <= start) {
+    let Some(a) = receiver_file(this) else {
+        return 0;
+    };
+    if !(LOCK_UNLOCK..=LOCK_EXCLUSIVE_BLOCKING).contains(&ty)
+        || start < 0
+        || (end != -1 && end <= start)
+    {
         return OsError::invalid_argument().to_dart();
     }
     dart_true_or_error(a.lock_file(ty, start, end))
@@ -1497,6 +1722,8 @@ mod tests_io_list_owners {
             h.collect();
             assert!(!h.is_live_object(list) && !h.is_live_object(text));
         });
-        HEAP.with(|h| { h.replace(previous); });
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
     }
 }

@@ -274,5 +274,10 @@ Future<void> main() async {
     (l[0] as Uint8List)[3] = 7;
     return '${(l[1] as ByteBuffer).asUint8List()[3]} ${(l[2] as ByteData).getUint8(1)} ${(l[3] as Uint8List)[1]} ${identical((l[3] as Uint8List).buffer, l[1])}';
   });
-  dir.deleteSync(recursive: true);
+  try {
+    dir.deleteSync(recursive: true);
+  } on FileSystemException {
+    // The file that `Isolate.run` opened stays open, and Windows does not delete it.
+    if (!Platform.isWindows) rethrow;
+  }
 }
