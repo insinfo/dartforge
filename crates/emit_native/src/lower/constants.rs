@@ -784,7 +784,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ExprKind::List { const_, .. } | ExprKind::SetOrMap { const_, .. } => {
                 ctx_const || *const_
             }
-            ExprKind::Record { const_, .. } => ctx_const || *const_,
+            ExprKind::Record { const_, .. } => ctx_const || *const_ || self.is_evaluated(ast, e),
             ExprKind::Call { target, .. } => ctx_const || const_shorthand(ast, *target),
             _ => false,
         };
@@ -806,6 +806,133 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             },
             Type::Ref,
         ))
+    }
+
+    /// Outside a constant context the official compilers put the value of `e` in its place: the
+    /// name of a constant, a type or a tear-off without type variables, a symbol, what has
+    /// `const`, and a text or a record made only of those (`ConstantsTransformer`,
+    /// `front_end/lib/src/kernel/constant_evaluator.dart`). So `(int, E.a)` is one object
+    /// without `const` too. A literal number, `bool`, `null` or text in one piece stays as it
+    /// is, and `(1, 2)` makes another record each time.
+    fn is_evaluated(&self, ast: &ast::Ast, e: ExprId) -> bool {
+        let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
+        if unit.implicit_calls.contains(&e) || self.deferred_access(ast, e).is_some() {
+            return false;
+        }
+        let closed = |t: TypeId| !self.type_recipe(t).variables;
+        let instantiated = unit.tearoff_instantiation(e);
+        if !instantiated.is_none_or(|types| types.iter().all(|&t| closed(t))) {
+            return false;
+        }
+        match &ast.expr(e).kind {
+            ExprKind::Symbol(_) => true,
+            ExprKind::List { const_, .. } | ExprKind::SetOrMap { const_, .. } => *const_,
+            ExprKind::InstanceCreation { keyword, .. } => *keyword == Some(CreationKeyword::Const),
+            ExprKind::Call { target, .. } => const_shorthand(ast, *target),
+            ExprKind::Record {
+                const_,
+                positional,
+                named,
+            } => *const_ || self.fields_are_evaluated(ast, e, positional, named),
+            ExprKind::String(s) if s.parts.len() != 1 || s.constant_value().is_none() => {
+                s.parts.iter().all(|part| {
+                    let ast::StringPart::Interpolation(x) = part else {
+                        return true;
+                    };
+                    match &ast.expr(*x).kind {
+                        ExprKind::Int(_)
+                        | ExprKind::Double(_)
+                        | ExprKind::Bool(_)
+                        | ExprKind::Null => true,
+                        ExprKind::String(s) if s.constant_value().is_some() => true,
+                        _ => self.is_evaluated(ast, *x) && self.has_known_text(*x),
+                    }
+                })
+            }
+            ExprKind::Identifier(n) if self.local_consts.get(n.sym).is_some() => true,
+            ExprKind::Identifier(_) | ExprKind::Property { .. } | ExprKind::DotShorthand { .. } => {
+                self.names_a_constant(ast, e)
+            }
+            ExprKind::TypeArguments { target, type_args } => {
+                !self.type_argument_recipes(type_args).variables && self.is_evaluated(ast, *target)
+            }
+            _ => false,
+        }
+    }
+
+    /// The fields of a record written without `const` are all evaluated. Fields that are not
+    /// in the order of the object, the positional ones and then the others by name, go through
+    /// variables first, and a `dynamic` value through a cast.
+    fn fields_are_evaluated(
+        &self,
+        ast: &ast::Ast,
+        record: ExprId,
+        positional: &[ExprId],
+        named: &[(ast::Name, ExprId)],
+    ) -> bool {
+        let named = named
+            .iter()
+            .map(|(name, x)| (Some(self.ctx.symbol_name(name.sym)), *x));
+        let fields = positional.iter().map(|x| (None, *x)).chain(named);
+        let fields: Vec<(Option<&str>, ExprId)> = fields.collect();
+        fields.is_sorted_by_key(|(_, x)| ast.expr(*x).span.start)
+            && fields.is_sorted_by_key(|(name, _)| *name)
+            && fields.iter().enumerate().all(|(i, &(name, x))| {
+                self.is_evaluated(ast, x) && !self.field_is_cast(record, name, i, x)
+            })
+    }
+
+    /// The constant that `x` names is a number, a text, a `bool` or `null`: a text with it
+    /// is a constant too.
+    fn has_known_text(&self, x: ExprId) -> bool {
+        let core = &self.ctx.core;
+        self.ctx.get_type(self.unit_id, x).is_some_and(|t| {
+            [core.int, core.double, core.string, core.bool_, core.null].contains(&t)
+        })
+    }
+
+    /// `e` is the name of a `const` variable, of a value or of the `values` of an `enum`, of a
+    /// static function, of a type or of a constructor.
+    fn names_a_constant(&self, ast: &ast::Ast, e: ExprId) -> bool {
+        use dartforge_elements::model::{FunctionKind, VariableRef};
+        // The type arguments in `C<T>.new`.
+        if let ExprKind::Property { target, .. } = &ast.expr(e).kind
+            && let ExprKind::TypeArguments { type_args, .. } = &ast.expr(*target).kind
+            && self.type_argument_recipes(type_args).variables
+        {
+            return false;
+        }
+        let constant = |v: dartforge_elements::model::VariableId| {
+            let v = &self.ctx.program.variables[v.0 as usize];
+            v.const_ || matches!(v.node, VariableRef::EnumConstant { .. })
+        };
+        let function = |f: dartforge_elements::model::FunctionElementId, top: bool| {
+            let f = &self.ctx.program.functions[f.0 as usize];
+            match f.variable {
+                Some(v) => constant(v),
+                None => (top || f.static_) && f.kind == FunctionKind::Function,
+            }
+        };
+        let name = match &ast.expr(e).kind {
+            ExprKind::Identifier(name)
+            | ExprKind::Property { name, .. }
+            | ExprKind::DotShorthand { name, .. } => self.ctx.symbol_name(name.sym),
+            _ => return false,
+        };
+        match self.ctx.get_resolved(self.unit_id, e) {
+            Some(Resolved::Element(Element::Variable(v))) => constant(*v),
+            Some(Resolved::Element(Element::Function(f))) => function(*f, true),
+            Some(Resolved::Member { class, .. })
+                if name == "values" && super::enums::is_enum(self.ctx, *class) =>
+            {
+                true
+            }
+            Some(Resolved::Member { member, .. }) => match member {
+                MemberRef::Variable(v) => constant(*v),
+                MemberRef::Function(f) => function(*f, false),
+            },
+            _ => self.names_a_type(e),
+        }
     }
 
     /// `e` is a `const` creation, record or collection: it makes an object.

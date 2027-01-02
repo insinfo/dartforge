@@ -321,7 +321,7 @@ impl FnBuilder<'_, '_> {
     }
 
     /// The name `e` is that of a type or of a constructor: `structural_key` has no key for it.
-    fn names_a_type(&self, e: ExprId) -> bool {
+    pub(super) fn names_a_type(&self, e: ExprId) -> bool {
         matches!(
             self.ctx.get_resolved(self.unit_id, e),
             Some(

@@ -160,28 +160,48 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         e: ExprId,
         v: &Operand,
     ) {
-        if !self.dynamic_expression(e) {
-            return;
+        if let Some(t) = self.dynamic_field_type(record, name, i, e) {
+            self.downcast_dynamic(v, t);
         }
-        let Some(dartforge_types::table::Type::Record {
+    }
+
+    /// The type of the field of `record` that the `dynamic` expression `e` gives.
+    fn dynamic_field_type(
+        &self,
+        record: ExprId,
+        name: Option<&str>,
+        i: usize,
+        e: ExprId,
+    ) -> Option<dartforge_types::table::TypeId> {
+        if !self.dynamic_expression(e) {
+            return None;
+        }
+        let ty = self.ctx.get_type(self.unit_id, record)?;
+        let dartforge_types::table::Type::Record {
             positional, named, ..
-        }) = self
-            .ctx
-            .get_type(self.unit_id, record)
-            .map(|t| self.ctx.table.get(t))
+        } = self.ctx.table.get(ty)
         else {
-            return;
+            return None;
         };
-        let field = match name {
+        match name {
             None => positional.get(i).copied(),
             Some(n) => named
                 .iter()
                 .find(|(s, _)| self.ctx.symbol_name(*s) == n)
                 .map(|(_, t)| *t),
-        };
-        if let Some(t) = field {
-            self.downcast_dynamic(v, t);
         }
+    }
+
+    /// The field of `record` that `e` gives takes its value through an implicit downcast.
+    pub(super) fn field_is_cast(
+        &self,
+        record: ExprId,
+        name: Option<&str>,
+        i: usize,
+        e: ExprId,
+    ) -> bool {
+        self.dynamic_field_type(record, name, i, e)
+            .is_some_and(|t| t != self.ctx.core.dynamic_)
     }
 
     /// The shapes with field `name` (`$k` or named): (id, index).
