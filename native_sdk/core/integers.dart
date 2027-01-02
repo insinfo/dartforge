@@ -521,10 +521,6 @@ abstract final class _IntegerImplementation implements int {
 
   // Returns gcd of abs(this) and abs(other).
   int gcd(int other) {
-    // TODO: Remove these null checks once all code is opted into strong nonnullable mode.
-    if (other == null) {
-      throw new ArgumentError.notNull("other");
-    }
     int x = this.abs();
     int y = other.abs();
     if (x == 0) return y;
