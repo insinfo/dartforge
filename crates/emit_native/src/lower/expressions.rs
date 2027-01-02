@@ -674,6 +674,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // the CFE's covariance check of the result (`F<T> f` read as
         // `C<Object>.f` from a `C<String>`).
         self.check_contravariant_value(ast, expr_id, &v);
+        self.check_promoted_read(expr_id, &v);
         if root {
             let (exit, mut entries) = self.null_chain.take().expect("cadeia aberta");
             // The `?.` chain is null or the value: always a `Ref` at the join.
@@ -727,7 +728,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// The expression without the final coercion to the static type (an unboxed SIMD local
     /// comes out as a vector): for `simd.rs`.
     pub(super) fn lower_expr_raw(&mut self, ast: &ast::Ast, expr_id: ExprId) -> Operand {
-        self.lower_expr_internal(ast, expr_id)
+        let v = self.lower_expr_internal(ast, expr_id);
+        self.check_promoted_read(expr_id, &v);
+        v
     }
 
     fn lower_expr_internal(&mut self, ast: &ast::Ast, expr_id: ExprId) -> Operand {

@@ -153,6 +153,16 @@ pub struct WrittenFunction {
     pub type_args: Box<[TypeId]>,
 }
 
+/// A read whose value may not have the type that it is promoted to
+/// ([`UnitBodyTypes::checked_reads`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckedRead {
+    /// The type of the variable or of the property, without the promotion.
+    pub declared: TypeId,
+    /// What the value has to be: the bound alone of a `T & B`.
+    pub promoted: TypeId,
+}
+
 /// What a compound assignment converts its index to, for each of the two
 /// operators that take it ([`UnitBodyTypes::index_functions`]). `None` leaves
 /// the value as it is.
@@ -336,6 +346,10 @@ pub struct UnitBodyTypes {
     /// reaches it and the function has no value to give, or they all assign a variable
     /// or test a type. A program that is reloaded may have an object of no case.
     pub trusted_switches: std::collections::HashSet<ast::ExprId>,
+    /// The reads of a promoted variable that another function may write, and of a
+    /// promoted property of one: the value is checked where it is read. Only for a
+    /// backend, and without the reads in a place that takes any value.
+    pub checked_reads: std::collections::HashMap<ast::ExprId, CheckedRead>,
     /// The `PatternField.element` of each object pattern field that found a
     /// member, by the field's subpattern.
     pub field_elements: std::collections::HashMap<ast::PatternId, Resolved>,
@@ -426,6 +440,7 @@ impl UnitBodyTypes {
             index_functions: std::collections::HashMap::new(),
             entry_promotions: std::collections::HashMap::new(),
             trusted_switches: std::collections::HashSet::new(),
+            checked_reads: std::collections::HashMap::new(),
             field_elements: std::collections::HashMap::new(),
             relational_operators: std::collections::HashMap::new(),
             double_increments: std::collections::HashSet::new(),
@@ -472,6 +487,7 @@ impl UnitBodyTypes {
             && self.index_functions.is_empty()
             && self.entry_promotions.is_empty()
             && self.trusted_switches.is_empty()
+            && self.checked_reads.is_empty()
             && self.field_elements.is_empty()
             && self.relational_operators.is_empty()
             && self.double_increments.is_empty()

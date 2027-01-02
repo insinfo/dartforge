@@ -15,7 +15,7 @@ use super::members::{InterfaceMember, Search};
 use super::patterns;
 use super::shorthands;
 use crate::codes::*;
-use crate::resolved::{LocalId, MemberRef, Resolved};
+use crate::resolved::{CheckedRead, LocalId, MemberRef, Resolved};
 use crate::table::{Type, TypeId};
 use dartforge_elements::model::{
     ClassId, Element, ExtensionId, FunctionElementId, FunctionKind, Program, UnitId,
@@ -160,6 +160,7 @@ fn infer_keeping_context(
 ) -> (TypeId, TypeId) {
     // `TypeAnalyzer.analyzeExpression` (`type_analyzer.dart:557-561`): the
     // `dynamic` schema becomes `_` (`InvalidType` does not).
+    let written = ctx;
     let ctx = if matches!(inf.table.get(ctx), Type::Dynamic) && !inf.table.is_invalid(ctx) {
         inf.core.unknown
     } else {
@@ -175,6 +176,9 @@ fn infer_keeping_context(
     } else {
         t
     };
+    if given_to_any(inf, cx, e, written) {
+        takes_any_value(inf, cx, e, false);
+    }
     (t, ctx)
 }
 
@@ -1486,6 +1490,7 @@ fn identifier(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, n: ast::Name
                 warning_before_declaration(inf, n, msg, decl);
             }
             let t = read_local(inf, cx, id, n.span);
+            record_checked_read(inf, cx, e, id, (cx.local(id).ty, t));
             // `whyNotPromoted` of this read (the variable's non-promotion history at
             // this point).
             inf.record_local_non_promotion(cx, e, id);
@@ -2080,6 +2085,90 @@ pub(crate) fn property_read_type(
     }
 }
 
+/// Records whether the read `e` of `id`, a variable or a property, checks that its
+/// value has the type that it is promoted to ([`Body::written_meanwhile`]).
+fn record_checked_read(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    e: ExprId,
+    id: LocalId,
+    (declared, t): (TypeId, TypeId),
+) {
+    if !inf.table.for_compile {
+        return;
+    }
+    let reads = &mut inf.body_types.units[cx.unit.0 as usize].checked_reads;
+    if t == declared || !cx.written_meanwhile(id) {
+        // An expression inferred again, in another context.
+        if !reads.is_empty() {
+            reads.remove(&e);
+        }
+        return;
+    }
+    let promoted = match inf.table.get(t) {
+        Type::Intersection { bound, .. } => *bound,
+        _ => t,
+    };
+    reads.insert(e, CheckedRead { declared, promoted });
+}
+
+/// `e`, already inferred, is in a place that takes any value, or with `only_null` the
+/// `null` too: a read there has nothing to check, and the type without the promotion,
+/// which is returned.
+fn takes_any_value(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    e: ExprId,
+    only_null: bool,
+) -> Option<TypeId> {
+    let unit = cx.unit.0 as usize;
+    if inf.body_types.units[unit].checked_reads.is_empty() {
+        return None;
+    }
+    let a = ast(inf, cx);
+    let mut whole = vec![e];
+    while let ExprKind::Parenthesized(x) = &a.expr(whole[whole.len() - 1]).kind {
+        whole.push(*x);
+    }
+    let reads = &inf.body_types.units[unit].checked_reads;
+    let name = *whole.last()?;
+    let read = *reads.get(&name)?;
+    if only_null {
+        let not_null = inf.non_null(read.declared);
+        if !inf.sub(not_null, read.promoted) {
+            return None;
+        }
+    }
+    inf.body_types.units[unit].checked_reads.remove(&name);
+    for x in whole {
+        record_type(inf, cx, x, read.declared);
+    }
+    Some(read.declared)
+}
+
+/// The value of `e`, whose context is `context`, goes as it is to a parameter or to an
+/// element of a collection, of a type that has every value.
+fn given_to_any(inf: &mut BodyInferrer<'_>, cx: &Body, e: ExprId, context: TypeId) -> bool {
+    if inf.body_types.units[cx.unit.0 as usize]
+        .checked_reads
+        .is_empty()
+        || inf.the_is_unknown(context)
+        || !crate::ops::is_top_norm(inf.table, inf.core, context)
+    {
+        return false;
+    }
+    let dartforge_frontend::parents::Parent::Expr(parent) = inf.parent_of(cx.unit, e) else {
+        return false;
+    };
+    match &ast(inf, cx).expr(parent).kind {
+        ExprKind::Call { target, .. } | ExprKind::Index { target, .. } => *target != e,
+        ExprKind::InstanceCreation { .. } | ExprKind::List { .. } | ExprKind::SetOrMap { .. } => {
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Read type of a property (`propertyGet` + `_handleProperty`): the
 /// promoted one, when the property is promotable and the promoted type is a
 /// subtype of the unpromoted one; a read of a non-promotable one records its
@@ -2124,7 +2213,9 @@ pub(crate) fn field_read(
         return match cx.fields.get(&the_key) {
             Some(&id) => {
                 let p = cx.flow.current_type(id, t);
-                if p != t && !inf.sub(p, t) { t } else { p }
+                let p = if p != t && !inf.sub(p, t) { t } else { p };
+                record_checked_read(inf, cx, e, id, (t, p));
+                p
             }
             None => t,
         };
@@ -2637,6 +2728,7 @@ pub(crate) fn infer_at(
                     let t = infer_free(inf, cx, *i);
                     void_use(inf, cx, *i, t);
                     dead_after_interpolation(inf, cx, *i);
+                    takes_any_value(inf, cx, *i, false);
                 }
             }
             inf.core.string
@@ -3067,6 +3159,7 @@ pub(crate) fn infer_at(
         }
         ExprKind::As { value, ty } => {
             let v = infer_free(inf, cx, *value);
+            takes_any_value(inf, cx, *value, false);
             let t = inf.type_in_context(cx, *ty, crate::resolve::TypeContext::As);
             let equal = v == t
                 || crate::ops::without_display(v, inf.table)
@@ -5752,6 +5845,7 @@ fn binary(
             };
             let t1 = infer_without_implicit_call(inf, cx, left, k_q);
             void_use(inf, cx, left, t1);
+            takes_any_value(inf, cx, left, true);
             dead_in_right_operand(inf, cx, left, right);
             warn_dead_null(inf, cx, t1, right);
             let j = if inf.the_is_unknown(ctx) || inf.is_dynamic(ctx) {
@@ -8429,6 +8523,10 @@ fn binary_condition(
             let tr = infer(inf, cx, right, u);
             // The right side is the argument of `operator ==(Object)`.
             void_use(inf, cx, right, tr);
+            // The `==` is then that of the type without the promotion.
+            let promoted = tl;
+            let tl = takes_any_value(inf, cx, left, false).unwrap_or(tl);
+            takes_any_value(inf, cx, right, false);
             never_receiver(inf, cx, left, tl);
             comparison_with_null(inf, cx, op, left, right, tl, tr);
             comparison_with_nan(inf, cx, op, left, right);
@@ -8527,7 +8625,7 @@ fn binary_condition(
                 }
                 resolve_member(inf, cx, e, &m);
             }
-            let (the_equal, different) = equality_flows(inf, cx, left, right, tl, tr);
+            let (the_equal, different) = equality_flows(inf, cx, left, right, promoted, tr);
             if op == BinaryOp::Eq {
                 (the_equal, different)
             } else {
@@ -8742,6 +8840,7 @@ fn type_test(
 ) -> (Flow, Flow) {
     let v = infer_free(inf, cx, value);
     void_use(inf, cx, value, v);
+    takes_any_value(inf, cx, value, false);
     let warnings_before = inf.diagnostics.len();
     let t = inf.type_in_context(cx, ty, crate::resolve::TypeContext::Is);
     // A type that did not resolve (`InvalidType` in the analyzer): nothing to

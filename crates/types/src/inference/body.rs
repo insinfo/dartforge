@@ -76,7 +76,8 @@ pub(crate) struct FunctionCtx {
     pub open_switches: Vec<ast::ExprId>,
     /// In a closure or a local function, the locals declared outside it that the
     /// member writes outside any closure. Found where it starts: a name further in may
-    /// hide theirs. Empty in the body of a member.
+    /// hide theirs. Empty in the body of a member, except while the initializer of a
+    /// `late` variable is inferred.
     pub written_outside: Vec<LocalId>,
 }
 
@@ -533,6 +534,42 @@ impl Body {
     /// The local is the synthetic one of a property (stable or a generation).
     pub fn is_property(&self, id: LocalId) -> bool {
         self.fields.values().any(|&v| v == id) || self.read_generation.values().any(|&v| v == id)
+    }
+
+    /// The variable that the property `id` is read from, or `id` itself when it is one.
+    fn variable_of(&self, mut id: LocalId) -> Option<LocalId> {
+        while let Some((&(base, ..), _)) = self.fields.iter().find(|&(_, &v)| v == id) {
+            let Base::Local(of) = base else {
+                return None;
+            };
+            id = of;
+        }
+        Some(id)
+    }
+
+    /// `id` is a variable that another function may write, or a property of one, and this
+    /// closure, or a function around it up to the one that declares the variable, is
+    /// asynchronous or a generator. Its promotion is then checked at the read.
+    pub fn written_meanwhile(&self, id: LocalId) -> bool {
+        if (self.functions.last()).is_none_or(|f| f.written_outside.is_empty()) {
+            return false;
+        }
+        let Some(id) = self.variable_of(id) else {
+            return false;
+        };
+        for (depth, f) in self.functions.iter().rev().enumerate() {
+            let outside = f.written_outside.contains(&id);
+            if depth == 0 && !outside {
+                return false;
+            }
+            if f.modifier != ast::AsyncModifier::None {
+                return true;
+            }
+            if !outside {
+                return false;
+            }
+        }
+        false
     }
 
     /// `infoFor`: a synthetic local whose model was lost at a join (created in

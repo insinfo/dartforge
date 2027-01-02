@@ -196,7 +196,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         let callee = if late {
                             self.emit_expr(target, None).0
                         } else {
-                            Js::prim(js)
+                            self.check_promoted_read(target, Js::prim(js))
                         };
                         if let Some(js) = self.known_function_call(target, &callee, &ty, arguments)
                         {
@@ -706,8 +706,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             ExprKind::String(s) => {
                 (s.parts.iter()).all(|part| matches!(part, ast::StringPart::Text(_)))
             }
-            // Not a `late` variable, whose read may throw, nor a `dynamic` one,
-            // whose conversion to the type of the parameter may.
+            // Not a `late` variable, whose read may throw, nor one that the read
+            // checks, nor a `dynamic` one, whose conversion to the type of the
+            // parameter may.
             ExprKind::Identifier(name) => {
                 matches!(
                     self.common_resolution(e),
@@ -715,6 +716,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 ) && (self.lookup_local(name.sym))
                     .is_some_and(|l| l.late.is_none() && l.lazy_init.is_none() && !l.late_check)
                     && self.common_type(e).is_some_and(|t| !t.is_dynamic())
+                    && self.checked_read(e).is_none()
                     && !self.variable_may_change(e, name.sym, arguments)
             }
             _ => false,

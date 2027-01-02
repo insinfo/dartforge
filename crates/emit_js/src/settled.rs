@@ -60,10 +60,11 @@ impl FnEmitter<'_, '_> {
     /// every object that the receiver can be.
     pub(crate) fn reads_plain_data(&self, e: ExprId) -> bool {
         match &self.expr(e).kind {
+            ExprKind::Property { .. } if self.checked_read(e).is_some() => false,
             ExprKind::This => true,
             ExprKind::Parenthesized(x) => self.reads_plain_data(*x),
             ExprKind::Identifier(n) => match self.lookup_local(n.sym) {
-                Some(l) => l.late.is_none(),
+                Some(l) => l.late.is_none() && self.checked_read(e).is_none(),
                 None => self.this_field_read_expr(e),
             },
             ExprKind::Property {

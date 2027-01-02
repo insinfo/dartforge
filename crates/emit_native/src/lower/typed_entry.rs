@@ -1114,6 +1114,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.cast_rti_in(v, rti, super::rti::CastContext::Implicit);
     }
 
+    /// Checks `value`, which `e` read, where another function may have written the
+    /// variable after its promotion (`UnitBodyTypes::checked_reads`).
+    pub(super) fn check_promoted_read(&mut self, e: ast::ExprId, value: &Operand) {
+        let reads = &self.ctx.bodies.units[self.unit_id.0 as usize].checked_reads;
+        if let Some(read) = reads.get(&e) {
+            let promoted = read.promoted;
+            self.downcast_dynamic(value, promoted);
+        }
+    }
+
     /// The static type to check the value of `e` against when `e` reads a
     /// member (a field, a getter, a method's result or tear-off, what an operator
     /// gives) whose declared type uses a type parameter of its class in a

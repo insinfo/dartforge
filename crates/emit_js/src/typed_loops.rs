@@ -21,7 +21,7 @@ pub(crate) struct ReadLoop {
 impl FnEmitter<'_, '_> {
     fn loop_identifier(&self, e: ExprId) -> Option<SymbolId> {
         match self.expr(e).kind {
-            ExprKind::Identifier(n) => Some(n.sym),
+            ExprKind::Identifier(n) if self.checked_read(e).is_none() => Some(n.sym),
             _ => None,
         }
     }
@@ -143,6 +143,7 @@ impl FnEmitter<'_, '_> {
             ExprKind::Identifier(n) => self.lookup_local(n.sym).is_some_and(|l| {
                 self.ctx.is_num_like(&l.ty)
                     && !l.ty.is_nullable()
+                    && self.checked_read(e).is_none()
                     && l.lazy_init.is_none()
                     && !l.late_check
                     && !l.late_final

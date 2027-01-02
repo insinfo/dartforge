@@ -248,6 +248,7 @@ impl FnEmitter<'_, '_> {
         ) && self
             .lookup_local(sym)
             .is_none_or(|l| l.lazy_init.is_none() && !l.late_check && l.late.is_none())
+            && self.checked_read(e).is_none()
     }
 
     fn writes_local(&self, e: ExprId, kept: &[SymbolId]) -> bool {

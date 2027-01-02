@@ -1883,6 +1883,30 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         Js::prim(crate::const_slots::wrap_closed(self.ctx, self.m, code))
     }
 
+    /// The type that the read `e` checks its value against, and the type of the
+    /// variable: another function may have written it after its promotion
+    /// (`UnitBodyTypes::checked_reads`). None at the levels that trust the types.
+    pub(crate) fn checked_read(&self, e: ExprId) -> Option<dartforge_types::resolved::CheckedRead> {
+        let unit = (self.ctx.bodies.units.get(self.unit.0 as usize))
+            .filter(|unit| self.checks.downcasts && !unit.checked_reads.is_empty())?;
+        unit.checked_reads.get(&e).copied()
+    }
+
+    /// `js`, which `e` read, checked where [`Self::checked_read`] says so.
+    pub(crate) fn check_promoted_read(&mut self, e: ExprId, js: Js) -> Js {
+        let Some(read) = self.checked_read(e) else {
+            return js;
+        };
+        let types = [read.declared, read.promoted].map(|t| self.common_ty_in_scope(t));
+        let [Some(declared), Some(promoted)] = types else {
+            return js;
+        };
+        match self.non_null_cast(&js, &declared, &promoted) {
+            Some(checked) => checked,
+            None => self.as_cast(&js, &promoted),
+        }
+    }
+
     /// Production: `v as T` where the static type of `v` is `S?` with `S` a
     /// subtype of `T` (the `_current as E` of every SDK iterator, `E?` to
     /// `E`), or any type that may be `null` when `T` is `Object`. A value that
@@ -2010,7 +2034,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     self.ctx.symbol_.map(Ty::iface).unwrap_or(Ty::Dynamic),
                 )
             }
-            ExprKind::Identifier(name) => self.emit_identifier(name.sym, e),
+            ExprKind::Identifier(name) => {
+                let (js, ty) = self.emit_identifier(name.sym, e);
+                (self.check_promoted_read(e, js), ty)
+            }
             ExprKind::DotShorthand { .. } => self.emit_dot_shorthand(e, expected),
             ExprKind::This => self.emit_this(),
             ExprKind::Super => {
@@ -4923,6 +4950,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     pub fn emit_selector(&mut self, e: ExprId, expected: Option<&Ty>) -> (Js, Ty, Vec<Guard>) {
+        let (js, ty, guards) = self.emit_selector_value(e, expected);
+        (self.check_promoted_read(e, js), ty, guards)
+    }
+
+    fn emit_selector_value(&mut self, e: ExprId, expected: Option<&Ty>) -> (Js, Ty, Vec<Guard>) {
         let expr = self.expr(e);
         if let Some(ty) = self.typed_loop_raw.get(&e).cloned() {
             match &expr.kind {

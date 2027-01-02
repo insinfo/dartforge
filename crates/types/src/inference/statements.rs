@@ -1399,9 +1399,17 @@ fn late_initializer(
 ) -> TypeId {
     let before = cx.flow.clone();
     let mut inside = before.clone();
-    forget_written_anywhere(inf, cx, &mut inside);
+    let written = forget_written_anywhere(inf, cx, &mut inside);
     cx.flow = inside;
+    // It runs later, as a closure does.
+    let outer = cx
+        .functions
+        .last_mut()
+        .map(|f| std::mem::replace(&mut f.written_outside, written));
     let t = infer(inf, cx, init, ctx);
+    if let (Some(f), Some(outer)) = (cx.functions.last_mut(), outer) {
+        f.written_outside = outer;
+    }
     // What the initializer writes, syntactically.
     let mut v = Sweep::new(&inf.program.unit(cx.unit).ast);
     v.expr(init, false);

@@ -127,6 +127,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     return self.call_direct_fn(&d, &evaluated);
                 }
                 let f = self.read_local(&local);
+                self.check_promoted_read(*target, &f);
                 let evaluated = self.evaluate_args(ast, &arguments.args);
                 return self.call_function_value(f, &evaluated);
             }
