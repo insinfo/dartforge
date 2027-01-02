@@ -860,6 +860,13 @@ fn fixed_point(
         preserve_constant_conditions: false,
         without_asserts: !op.asserts,
         without_records: std::env::var("DARTFORGE_JSPROD_RECORDS_GATE").map_or(true, |v| v != "0"),
+        // With the DOM alone, no value that the scripts of the page choose until
+        // the world shows a member that gives one
+        // (`DARTFORGE_JSPROD_HOST_VALUES_GATE=0` assumes there may be).
+        without_host_values: !dartforge_emit_js::sdk_patches::host_objects()
+            || a.program.has_web_library()
+                && !a.program.has_interop()
+                && std::env::var("DARTFORGE_JSPROD_HOST_VALUES_GATE").map_or(true, |v| v != "0"),
         // `DARTFORGE_JSPROD_LEGACY_GATE=0` assumes legacy types may exist.
         without_legacy: std::env::var("DARTFORGE_JSPROD_LEGACY_GATE").map_or(true, |v| v != "0"),
         // No function type until the text shows one
@@ -883,6 +890,7 @@ fn fixed_point(
     let constants = dartforge_world::Constants::new(input, !op.asserts);
     constants.set_omit_implicit_checks(op.omit_implicit_checks);
     constants.set_without_records(opm.without_records);
+    constants.set_without_host_values(opm.without_host_values);
     constants.set_without_legacy(opm.without_legacy);
     constants.set_without_dynamic_named(opm.without_dynamic_named);
     constants.set_without_functions(opm.without_functions);
@@ -949,11 +957,19 @@ fn fixed_point(
         let t = Instant::now();
         computation.seed(&roots);
         let mut world = computation.world();
-        if opm.without_records && world.records_seen() {
-            // The assumption failed: the record branches the world skipped
-            // are needed, so it starts over with them.
-            opm.without_records = false;
-            constants.set_without_records(false);
+        let records = opm.without_records && world.records_seen();
+        let host_values = opm.without_host_values
+            && dartforge_emit_js::sdk_patches::host_objects()
+            && world.host_values_seen();
+        if records || host_values {
+            // The assumption failed: the branches the world skipped are needed,
+            // so it starts over with them. A text kept from a round before this
+            // one may have the other branch, and its library the same names.
+            kept = None;
+            opm.without_records &= !records;
+            constants.set_without_records(opm.without_records);
+            opm.without_host_values &= !host_values;
+            constants.set_without_host_values(opm.without_host_values);
             computation.restart(opm);
             computation.seed(&roots);
             world = computation.world();
@@ -997,6 +1013,7 @@ fn fixed_point(
             symbol_signatures: signatures.map(|s| &s.symbols),
             named_args: named_args.as_ref(),
             omit_implicit_checks: op.omit_implicit_checks,
+            host_values: !opm.without_host_values,
             trust_primitives: op.trust_primitives,
             omit_late_names: op.omit_late_names,
             legacy_browsers: op.legacy_browsers,

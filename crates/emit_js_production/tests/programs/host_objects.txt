@@ -1,0 +1,56 @@
+A is List: true
+A prototype throws: true
+A is Iterable: true
+B: true false 2
+B throws: true false
+B is Function: true true
+B is void Function(): true true
+B is String: false false
+B text: false
+C: true true true
+D first: false true
+D second: true false [8]
+D inherits first: false false
+D real after: true true [8]
+D mixed: true true false true false [3]
+D mixed here: true true false [2.5] true false [3]
+D under an array: false false
+D big: false false
+E: true
+E in threes: true
+E another each time: true true 1
+E plain: true true
+E frozen: true
+E kept: 11 true true 0
+E below: 3 true true
+F: modified
+F plain: [1, [2]]
+F itself: [1, [...]]
+F members: 2 [2, 1] 2
+F plain prototype: 2 [2, 1] 2
+F of another realm: 2 [2, 1] 2
+F once: 1 true 2 2 true true 2
+F kinds: 1.5 -1 2.5 true false
+G: missing
+G static: missing
+G array: missing
+G torn: missing true false
+G text: true false true
+H Iterable: 1 2 [1, 2]
+H List<Object?>: 1 [2, 1]
+H List<int>: false false
+H as Iterable: 4
+H int view: 5 6
+H TypedData: 4 2
+H data view: 3
+H buffer: 3
+H Array.prototype: true [] true
+H Array.prototype, dynamic: true 0 []
+H revoked: throws
+H dynamic: 2 8 7
+H toDart: 3 9 [9, 1] {9, 1}
+J its own prototype: true
+J unknown names: 2 false
+J no length: []
+J frozen: 0
+I: true true true true true 4

@@ -136,12 +136,13 @@ void main() { for (var i = 0; i < 3; i++) { print((make() as Object) is Node); }
     }
 }
 
-/// The lookup exists only in a program with a web library.
+/// Interop needs the lookup even when the program has no DOM library.
 #[test]
 #[ignore = "requires Dart 3.6.2"]
-fn a_program_without_a_web_library_has_no_lookup_by_tag() {
+fn only_dom_and_interop_programs_need_lookup_by_tag() {
     let directory = Scratch::new("no-tag-lookup");
     for (name, program, with) in [
+        ("plain", "void main() { print([1]); }", false),
         (
             "interop",
             "import 'dart:js_interop'; @JS() external JSAny make(); \
@@ -162,7 +163,339 @@ fn a_program_without_a_web_library_has_no_lookup_by_tag() {
             compile(&source, &artifact, level, "1");
             let text = std::fs::read_to_string(&artifact).unwrap();
             assert_eq!(text.contains("HTML"), with, "{name} {level}");
-            assert_eq!(text.contains("WeakSet"), with, "{name} {level}");
+            assert_eq!(text.contains("WeakSet"), name != "plain", "{name} {level}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn interop_alone_keeps_the_native_list_peers() {
+    let directory = Scratch::new("JS190_minimal");
+    let prelude = directory.0.join("prelude.cjs");
+    let source = directory.0.join("main.dart");
+    std::fs::write(
+        &prelude,
+        r#"globalThis.self = globalThis;
+const vm = require('node:vm');
+const frame = vm.createContext({});
+globalThis.other = source => vm.runInContext(source, frame);
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &source,
+        r#"import 'dart:js_interop';
+
+@JS() external JSAny other(String source);
+
+void check(Object o) {
+  print(o is List);
+  print(o);
+  if (o is List) print(o[0]);
+}
+
+void main() {
+  check(other('new Uint8Array([1])'));
+  check(other('[1]'));
+}
+"#,
+    )
+    .unwrap();
+    let expected = "true\n[1]\n1\ntrue\n[1]\n1\n";
+    for level in ["-O1", "-O4"] {
+        for ssa in ["0", "1"] {
+            let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
+            compile(&source, &artifact, level, ssa);
+            assert_eq!(
+                node(&prelude, &artifact, level),
+                expected,
+                "{level} ssa={ssa}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn foreign_arrays_install_their_peer_on_first_dispatch() {
+    let directory = Scratch::new("JS190");
+    let prelude = directory.0.join("prelude.cjs");
+    let source = directory.0.join("main.dart");
+    std::fs::write(
+        &prelude,
+        r#"globalThis.self = globalThis;
+const vm = require('node:vm');
+const frame = vm.createContext({});
+globalThis.other = source => vm.runInContext(source, frame);
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &source,
+        r#"import 'dart:js_interop';
+import 'dart:typed_data';
+
+@JS()
+external JSAny other(String source);
+
+void show(Object value) {
+  print(value is List);
+  print(value is Uint8List);
+  print(value);
+  if (value is List) print(value[0]);
+}
+
+void main() {
+  // The test of type comes first.
+  final Object first = other('[5, 6]');
+  if (first is List) print(first.length);
+  print(other('[1]'));
+  print('${other('[2, 3]')}');
+  show(other('new Uint8Array([42])'));
+  show(other('[7]'));
+  show(other('new Float64Array([1.5])'));
+}
+"#,
+    )
+    .unwrap();
+    let expected =
+        "2\n[1]\n[2, 3]\ntrue\ntrue\n[42]\n42\ntrue\nfalse\n[7]\n7\ntrue\nfalse\n[1.5]\n1.5\n";
+    for level in ["-O1", "-O4"] {
+        for ssa in ["0", "1"] {
+            let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
+            compile(&source, &artifact, level, ssa);
+            assert_eq!(
+                node(&prelude, &artifact, level),
+                expected,
+                "{level} ssa={ssa}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn proxies_cannot_forge_dart_dispatch_symbols() {
+    let directory = Scratch::new("JS191");
+    let prelude = directory.0.join("prelude.cjs");
+    let source = directory.0.join("main.dart");
+    std::fs::write(&prelude, r#"globalThis.self = globalThis;"#).unwrap();
+    std::fs::write(
+        &source,
+        r#"import 'dart:js_interop';
+
+@JS('eval')
+external JSAny evaluate(String source);
+
+class Box {
+  bool operator ==(Object other) => other is Box;
+  int get hashCode => 1;
+}
+
+void check(Object value) {
+  print(value == value);
+  print(value == Box());
+  print(value is List);
+  print(value is Box);
+  print(value is List<int>);
+  try {
+    print(value as List);
+  } catch (e) {
+    print(e is TypeError);
+  }
+}
+
+void main() {
+  check(evaluate("({})"));
+  check(evaluate('new Proxy({}, {get: () => 1})'));
+  check(evaluate('new Proxy({}, {get: () => true})'));
+  check(evaluate('new Proxy({}, {get: () => () => true})'));
+  check(Box());
+}
+"#,
+    )
+    .unwrap();
+    let expected = "true\nfalse\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nfalse\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\n";
+    for level in ["-O1", "-O4"] {
+        for ssa in ["0", "1"] {
+            let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
+            compile(&source, &artifact, level, ssa);
+            assert_eq!(
+                node(&prelude, &artifact, level),
+                expected,
+                "{level} ssa={ssa}"
+            );
+        }
+    }
+}
+
+/// A list of another window works as in dart2js whatever way it becomes a `List`:
+/// an implicit conversion, an argument of a dynamic call, a function that
+/// JavaScript calls, `toDart`. At `-O3` and `-O4`, which do not check these, it does
+/// not yet (JS353).
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn a_list_of_another_window_is_a_list_however_it_comes() {
+    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
+    let source = programs.join("foreign_lists.dart");
+    let prelude = programs.join("foreign_lists.cjs");
+    let directory = Scratch::new("JS190-entries");
+    let reference = directory.0.join("reference.js");
+    let output = Command::new("dart")
+        .args(["compile", "js", "-O4", "--no-source-maps"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&reference)
+        .output()
+        .unwrap();
+    successful(output, "dart2js");
+    let expected = node(&prelude, &reference, "dart2js");
+    assert_eq!(expected.lines().count(), 24, "{expected}");
+    for level in ["-O1", "-O2"] {
+        for ssa in ["0", "1"] {
+            let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
+            compile(&source, &artifact, level, ssa);
+            assert_eq!(
+                node(&prelude, &artifact, level),
+                expected,
+                "{level} ssa={ssa}"
+            );
+        }
+    }
+}
+
+/// What an object is when its properties, its tag or its prototype lie.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn an_object_of_javascript_is_what_the_engine_says() {
+    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
+    let source = programs.join("host_objects.dart");
+    let prelude = programs.join("host_objects.cjs");
+    let expected = std::fs::read_to_string(programs.join("host_objects.txt"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let directory = Scratch::new("JS190-objects");
+    for level in ["-O1", "-O2", "-O3", "-O4"] {
+        for ssa in ["0", "1"] {
+            let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
+            compile(&source, &artifact, level, ssa);
+            assert_eq!(
+                node(&prelude, &artifact, level),
+                expected,
+                "{level} ssa={ssa}"
+            );
+        }
+    }
+}
+
+/// Two answers that are not the ones of dart2js, on purpose. A `Proxy` of bytes
+/// is no list: in dart2js it is one only after the program used other bytes,
+/// and its `length` then throws. Bytes of another realm whose prototype is
+/// frozen are a list: in dart2js every use of them throws.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn bytes_that_dart2js_answers_otherwise() {
+    let directory = Scratch::new("JS190-bytes");
+    let prelude = directory.0.join("prelude.cjs");
+    let source = directory.0.join("main.dart");
+    std::fs::write(
+        &prelude,
+        r#"globalThis.self = globalThis;
+const vm = require('node:vm');
+const frame = vm.createContext({});
+globalThis.other = source => vm.runInContext(source, frame);
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &source,
+        r#"import 'dart:js_interop';
+import 'dart:typed_data';
+
+@JS('eval')
+external JSAny evaluate(String source);
+@JS()
+external JSAny other(String source);
+
+void main() {
+  print(evaluate('new Uint8Array([1, 2])') is List);
+  final Object wrapped = evaluate('new Proxy(new Uint8Array([1, 2]), {})');
+  print('${wrapped is List} ${wrapped is Uint8List} ${wrapped == wrapped}');
+  final Object frozen = other(
+      'Object.freeze(Uint8Array.prototype); new Uint8Array([3, 4])');
+  print('${frozen is Uint8List} $frozen ${(frozen as List<int>)[1]} ${{frozen}.contains(frozen)}');
+}
+"#,
+    )
+    .unwrap();
+    for level in ["-O1", "-O4"] {
+        let artifact = directory.0.join(format!("ours{level}.js"));
+        compile(&source, &artifact, level, "1");
+        assert_eq!(
+            node(&prelude, &artifact, level),
+            "true\nfalse false true\ntrue [3, 4] 4 true\n",
+            "{level}"
+        );
+    }
+}
+
+/// A program with the DOM alone pays for a `Proxy` only if it reads a member
+/// whose value the scripts of the page choose, and then a `Proxy` is right.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn dom_programs_pay_for_proxies_only_where_they_can_come() {
+    let directory = Scratch::new("JS190-dom");
+    let prelude = directory.0.join("prelude.cjs");
+    std::fs::write(
+        &prelude,
+        r#"globalThis.self = globalThis;
+class Window extends EventTarget { get [Symbol.toStringTag]() { return 'Window'; } }
+globalThis.Window = Window;
+globalThis.window = new Window();
+Window.prototype.fetch = async () => new Proxy({}, {get: () => 1});
+setTimeout(() => window.dispatchEvent(new CustomEvent('made', {
+  detail: new Proxy(new (class Mine {})(), {get: () => 1}),
+})));
+"#,
+    )
+    .unwrap();
+    for (name, body, with, expected) in [
+        ("target", "print(e.target == window);", false, "true\n"),
+        (
+            "collections",
+            "if (e.type == '') print(document.querySelectorAll('a').length); print(1);",
+            false,
+            "1\n",
+        ),
+        (
+            "detail",
+            "final Object o = (e as CustomEvent).detail as Object; print(o is List); print(o is Map); print(o == o);",
+            true,
+            "false\nfalse\ntrue\n",
+        ),
+        (
+            "promise",
+            "window.fetch('/x').then((v) => print(v == v));",
+            true,
+            "true\n",
+        ),
+    ] {
+        let source = directory.0.join(format!("{name}.dart"));
+        let program = format!(
+            "import 'dart:html'; void main() {{ window.on['made'].listen((e) {{ {body} }}); }}\n"
+        );
+        std::fs::write(&source, program).unwrap();
+        for level in ["-O1", "-O4"] {
+            let artifact = directory.0.join(format!("{name}{level}.js"));
+            compile(&source, &artifact, level, "1");
+            let text = std::fs::read_to_string(&artifact).unwrap();
+            // `_hostClass`, as the emitter and as the minifier write it. The lookup by tag
+            // has the name too, in another place.
+            let asks = (["\"BYTES_PER_ELEMENT\" in ", "`BYTES_PER_ELEMENT`in "].iter())
+                .any(|mark| text.contains(mark));
+            assert_eq!(asks, with, "{name} {level}");
+            assert_eq!(node(&prelude, &artifact, level), expected, "{name} {level}");
         }
     }
 }

@@ -1021,6 +1021,10 @@ impl Program {
     /// of JavaScript to a `dynamic` read. A cast to a function type accepts such
     /// a function, so the types do not tell.
     pub fn has_javascript_functions(&self) -> bool {
+        self.has_web_library() || self.imports_interop()
+    }
+    /// A library of the program imports or exports one of JavaScript interop.
+    fn imports_interop(&self) -> bool {
         let interop = |library: LibraryId| {
             matches!(
                 self.library(library).uri.as_str(),
@@ -1031,12 +1035,28 @@ impl Program {
                     | "dart:js_interop_unsafe"
             )
         };
-        self.has_web_library()
-            || self.libraries.iter().any(|library| {
-                !library.is_sdk
-                    && (library.imports.iter().any(|i| interop(i.library))
-                        || library.exports.iter().any(|e| interop(e.library)))
-            })
+        self.libraries.iter().any(|library| {
+            !library.is_sdk
+                && (library.imports.iter().any(|i| interop(i.library))
+                    || library.exports.iter().any(|e| interop(e.library)))
+        })
+    }
+    /// Whether the program itself gets values from JavaScript: it uses a library
+    /// of interop or has an `external` function.
+    pub fn has_interop(&self) -> bool {
+        self.imports_interop()
+            || (self.functions.iter()).any(|f| f.external && !self.library(f.library).is_sdk)
+    }
+    /// Whether an object can come whose class has to be looked for: one of another
+    /// window, which has prototypes of its own, or a `Proxy`. It comes from interop or
+    /// from the DOM; what only the SDK imports brings none.
+    ///
+    /// ```
+    /// use dartforge_elements::model::Program;
+    /// assert!(!Program::default().needs_native_dispatch());
+    /// ```
+    pub fn needs_native_dispatch(&self) -> bool {
+        self.has_web_library() || self.has_interop()
     }
     pub fn library(&self, id: LibraryId) -> &Library {
         &self.libraries[id.0 as usize]

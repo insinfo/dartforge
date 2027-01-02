@@ -242,4 +242,47 @@ Object _lateTearoff(
     return zone._runUnaryZoned<FutureOr<T>, S>(zone, _onValue, sourceResult);
 "#,
     ),
+    // What is not an object of Dart (JS190, JS191).
+    (
+        super::HOST_OBJECTS,
+        OPERATIONS,
+        r##"  if (JS<bool>('!', '#[#] !== void 0 && !(# instanceof #)', obj,
+      extensionSymbol('toString'), obj, JS_CLASS_REF(Object))) {
+"##,
+        r##"  if (JS_GET_FLAG('HOST_VALUES') && isHostObject(obj)
+      ? _hostClass(obj) != null && !_isForged(obj)
+      : JS<bool>('!', '#[#] !== void 0 && !(# instanceof #)', obj,
+          extensionSymbol('toString'), obj, JS_CLASS_REF(Object))) {
+"##,
+    ),
+    (
+        super::HOST_OBJECTS,
+        OPERATIONS,
+        r##"Object noSuchMethodTearoff(context) {
+"##,
+        r##"Object noSuchMethodTearoff(context) {
+  if (JS_GET_FLAG('HOST_VALUES') && context != null && isHostObject(context)) {
+    return _hostNoSuchMethodTearoff(context);
+  }
+"##,
+    ),
+    (
+        super::HOST_OBJECTS,
+        OPERATIONS,
+        r##"        JS<bool>('!', '#[#] != null', obj, extensionSymbol(name))) {
+"##,
+        r##"        (JS_GET_FLAG('HOST_VALUES')
+            ? _hostHasMember(obj, extensionSymbol(name))
+            : JS<bool>('!', '#[#] != null', obj, extensionSymbol(name)))) {
+"##,
+    ),
+    (
+        super::HOST_OBJECTS,
+        OPERATIONS,
+        r##"  final tear = JS<Object>('!', '() => String(#)', obj);
+"##,
+        r##"  if (JS_GET_FLAG('HOST_VALUES')) return _hostTextTearoff(obj);
+  final tear = JS<Object>('!', '() => String(#)', obj);
+"##,
+    ),
 ];

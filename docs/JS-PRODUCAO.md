@@ -779,6 +779,44 @@ em nenhum byte.
 Só o SDK próprio tem a opção: com `--sdk-ddc` ou `--verify-stub` ela é
 recusada.
 
+### 4.2 Objetos do JavaScript que não são desta janela (JS190, JS191)
+
+O runtime do DDC lê os membros e a classe de um objeto por símbolos no próprio
+objeto. Um array de outra janela não tem esses símbolos, e um `Proxy` responde
+a qualquer um. Por isso, num programa que pode ter um valor escolhido pela página
+(`JS_GET_FLAG('HOST_VALUES')`), a classe de um objeto que não é do Dart é a que o
+motor diz (`Array.isArray`, o tipo interno de um dado tipado) ou a da etiqueta, e
+os membros são lidos do protótipo. Quem faz isso são as operações do runtime:
+`is`, a conversão conferida, `==`, `hashCode`, `toString`, `runtimeType` e a chamada
+dinâmica. Um programa sem interop e sem DOM não tem nada disso. Um programa só com
+DOM só tem se lê um membro cujo valor a página escolhe, como `CustomEvent.detail`.
+
+Diferenças do `dart2js`, de propósito: em todas o nosso dá o que o motor diz.
+
+- Um `Proxy` de um `Uint8Array` não é lista. No `dart2js` ele só vira lista depois
+  que o programa usou outros bytes, e o `length` lança.
+- Dado tipado de outra janela com o protótipo congelado é lista. No `dart2js` todo
+  uso lança.
+- Uma subclasse de `Uint8Array` com a etiqueta `"Float64Array"` é `Uint8List`. O
+  `dart2js` acredita na etiqueta: `Float64List`.
+- Perguntar por `Object.create(Uint16Array.prototype)` de outra janela não tira da
+  lista os `Uint16Array` de lá. No `dart2js` tira.
+- Um dado tipado com o protótipo trocado pelo de outro tipo (`Object.setPrototypeOf`)
+  continua a ser a lista que o motor diz. No `dart2js` a resposta depende da ordem
+  em que o programa usou os dois tipos.
+- O `hashCode` de um objeto do JavaScript sem classe (`{}`) é um número por objeto,
+  igual ao `identityHashCode` dele. No `dart2js` é 0 em todos. Um objeto que não
+  guarda o número (congelado, ou um `Proxy` que recusa a escrita) tem 0 aqui também.
+
+Falta:
+
+- JS353: uma lista de outra janela que passa por uma conversão que `-O3` e `-O4` não
+  conferem, e é usada direto depois dela, sem nenhuma pergunta do runtime antes.
+- JS262: um membro de lista chamado num `Proxy` de array que inventa membros, um array
+  congelado de outra janela cujo `Array.prototype` também está congelado, e o
+  `hashCode` de um `Proxy` de função ou de array que inventa um número novo a cada
+  leitura.
+
 ---
 
 ## 5. Verificação

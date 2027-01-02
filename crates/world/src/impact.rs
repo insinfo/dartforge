@@ -68,6 +68,7 @@ pub(crate) fn of_function(m: &mut Engine<'_>, f: FunctionElementId) {
     native_member_creates(m, Some(f), func.variable);
     match m.function_node(f) {
         FunctionRef::Function { unit, function } => {
+            m.host_values_seen |= gives_any_value(m, f, unit, function);
             let ctx = Context {
                 unit,
                 library: func.library,
@@ -459,6 +460,46 @@ pub(crate) fn of_forward(m: &mut Engine<'_>, f: FunctionElementId) {
         if let Some(value) = q.default_value {
             expr(m, &ctx, value);
         }
+    }
+}
+
+/// Whether `f` is a native member of the DOM whose value may be one that the
+/// scripts of the page chose ([`crate::World::host_values_seen`]).
+fn gives_any_value(
+    m: &Engine<'_>,
+    f: FunctionElementId,
+    unit: UnitId,
+    id: ast::FunctionId,
+) -> bool {
+    use dartforge_types::table::Type;
+    let p = m.e.program;
+    let func = p.function(f);
+    let uri = p.library(func.library).uri.as_str();
+    let name = m.name(func.name);
+    // The page may have put a function of its own in the place of the one that
+    // gives the promise, such as `fetch`.
+    if uri == "dart:js_util" && func.class.is_none() && name == "promiseToFuture" {
+        return true;
+    }
+    if !matches!(p.unit(unit).ast.function(id).body, FunctionBody::Native(_))
+        || !crate::DOM_LIBRARIES.contains(&uri)
+    {
+        return false;
+    }
+    let class = func.class.map_or("", |c| m.name(p.class(c).name));
+    let name = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    if crate::BROWSER_VALUES.contains(&(class, name)) {
+        return false;
+    }
+    let Some(signature) = m.e.outline.functions.get(f.0 as usize) else {
+        return true;
+    };
+    match m.e.table.get(signature.return_type) {
+        Type::Void | Type::Never | Type::Null => false,
+        // For a class of its own a browser gives an object of its own. A list may be of
+        // another window (`SlotElement.assignedNodes`): that is not a value of any type.
+        Type::Interface { class, .. } => m.core_class("Object") == Some(*class),
+        _ => true,
     }
 }
 

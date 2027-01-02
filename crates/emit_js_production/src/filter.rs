@@ -102,6 +102,8 @@ pub struct Round<'m> {
     pub named_args: Option<&'m crate::named_args::NamedArgs>,
     /// `--omit-implicit-checks` (`-O3`, `-O4`).
     pub omit_implicit_checks: bool,
+    /// [`dartforge_emit_js::filter::Liveness::host_values`].
+    pub host_values: bool,
     /// `--trust-primitives` (`-O4`).
     pub trust_primitives: bool,
     /// `--omit-late-names` (`-O2` up).
@@ -394,6 +396,9 @@ impl Liveness for Adapter<'_> {
     }
     fn omit_implicit_checks(&self) -> bool {
         self.omit_implicit_checks
+    }
+    fn host_values(&self) -> bool {
+        self.host_values
     }
     fn trust_primitives(&self) -> bool {
         self.trust_primitives

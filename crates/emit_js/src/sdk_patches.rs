@@ -54,39 +54,88 @@ mod v3_14;
 /// table has only the `@Native` classes: a `new Number(1)` has the members of a
 /// Dart number in its prototype and no class in `more`. `more` are other keys
 /// that the runtime reads the class of an object with.
+///
+/// With `lists`, also the arrays and the typed data of another realm. What kind
+/// of list an object is, the engine says (`view` reads the kind inside the
+/// object: a tag of the page does not change it), and the members go onto the
+/// prototype that the realm has for this kind, never onto one that another kind
+/// may share. Where that prototype is frozen or is not in the chain, they go onto
+/// one put over it (`made`), once, with the members that the kind has in JavaScript:
+/// the chain may have none of them.
 macro_rules! native_class_by_tag {
     () => {
-        r##"((classes, key, install, ...more) => {
-  const unknown = new WeakSet(), tagKey = Symbol.toStringTag, peers = new Map(), shared = new Set();
+        r##"((classes, key, install, lists, ...more) => {
+  const unknown = new WeakSet(), made = new WeakSet(), frozen = new WeakMap(), bare = {}, tagKey = Symbol.toStringTag, peers = new Map(), shared = new Set();
   const own = (object, name) => Object.prototype.hasOwnProperty.call(object, name);
   const define = (object, name, value) => Object.defineProperty(object, name, {value, writable: true, configurable: true});
+  // The prototypes from `first` up. A proxy may answer with one that it gave before, or
+  // with a new one each time, and the engine too gives up at some length.
+  const chain = function*(first) {
+    const seen = new Set();
+    for (let proto = first; proto !== null && !seen.has(proto) && seen.size < 1e5; proto = Object.getPrototypeOf(proto)) {
+      seen.add(proto);
+      yield proto;
+    }
+  };
+  const views = Object.getPrototypeOf(Uint8Array.prototype), view = Object.getOwnPropertyDescriptor(views, tagKey).get;
+  const listed = (object, name, first, known) => {
+    const array = name === "Array", type = classes.get(name);
+    if (!type) return known;
+    if (made.has(first) && first[key] === type) return type;
+    let proto = null;
+    for (const each of chain(first)) {
+      if (array ? Array.isArray(each) : own(each, "BYTES_PER_ELEMENT") && each.constructor.name === name) {
+        proto = each;
+        break;
+      }
+    }
+    // The prototype of the arrays of a realm is an array too.
+    if (proto === null && array && own(object, "constructor") && object.constructor.prototype === object) proto = object;
+    if (proto === null || !own(proto, key) && !Object.isExtensible(proto)) {
+      const below = first || bare;
+      let over = frozen.get(below);
+      if (!over) frozen.set(below, over = new Map());
+      proto = over.get(name);
+      if (!proto) {
+        over.set(name, proto = Object.create(first, Object.getOwnPropertyDescriptors(array ? Array.prototype : views)));
+        made.add(proto);
+        // `subarray` and `slice` of typed data make what the constructor says.
+        if (!array) for (const each of ["constructor", "BYTES_PER_ELEMENT"]) define(proto, each, globalThis[name].prototype[each]);
+      }
+      if (!Reflect.setPrototypeOf(object, proto)) return known;
+    }
+    if (!own(proto, key)) mark(proto, type, true);
+    return type;
+  };
   const find = (object, limit, known) => {
     if (typeof object != "object" || object === null) return known;
-    let first = null;
+    let first = null, list;
     try {
+      list = lists && (Array.isArray(object) ? "Array" : view.call(object));
       first = Object.getPrototypeOf(object);
+      if (list) return listed(object, list, first, known);
       if (first === null || first === Object.prototype || unknown.has(first) || own(object, key)) return known;
       if (own(first, key) && more.every((name) => own(first, name))) return first[key];
       let tag = own(object, tagKey) ? null : object[tagKey];
-      for (let proto = first; proto !== null && proto !== limit;) {
+      for (const proto of chain(first)) {
+        if (proto === limit) break;
+        if (proto !== first) tag = own(proto, tagKey) ? proto[tagKey] : null;
         const found = typeof tag == "string" && Object.isExtensible(proto) && !/^(Array|BigInt|Boolean|Error|Function|Number|RangeError|String|Symbol|TypeError)$/.test(tag) && classes.get(tag);
         if (found) {
           mark(proto, found);
           return found;
         }
-        proto = Object.getPrototypeOf(proto);
-        tag = proto !== null && own(proto, tagKey) ? proto[tagKey] : null;
       }
     } catch (_) {}
-    if (first !== null) unknown.add(first);
+    if (first !== null && !list) unknown.add(first);
     return known;
   };
-  const mark = (proto, found) => {
+  const mark = (proto, found, list) => {
     let peer = proto.constructor;
     if (typeof peer != "function" || peer.prototype !== proto) {
       peer = function() {};
       peer.prototype = proto;
-      define(proto, "constructor", peer);
+      if (!list) define(proto, "constructor", peer);
     }
     install(peer, found);
     look(proto, found);
@@ -114,6 +163,8 @@ macro_rules! native_class_by_tag {
     }
   };
   const lookup = (object) => find(object);
+  // The class of a typed list, by what the engine says that it is.
+  lookup.list = (object) => classes.get(view.call(object));
   lookup.registered = (peer, type) => {
     const proto = peer == null ? null : peer.prototype;
     if (proto == null) {
@@ -174,8 +225,8 @@ const PATCHES: &[Patch] = &[
     ),
     // The native class of an object whose constructor the runtime did not find
     // among the globals (`native_class_by_tag`). `WEB_PEERS` is `true` in a
-    // program with a web library, the only ones with such classes; the others
-    // keep the code of the SDK.
+    // program with a web library or with JavaScript interop, the only ones with
+    // such objects; the others keep the code of the SDK.
     (
         None,
         "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
@@ -185,7 +236,7 @@ const PATCHES: &[Patch] = &[
             "/// The native class of an object by its JavaScript tag, or null.\n",
             "final _nativeClassByTag = JS('', r'''",
             native_class_by_tag!(),
-            "(#, #, #, #)''', _extensionMap, _extensionType, _applyExtension, _objectType);\n"
+            "(#, #, #, true, #)''', _extensionMap, _extensionType, _applyExtension, _objectType);\n"
         ),
     ),
     (
@@ -288,7 +339,8 @@ const PATCHES: &[Patch] = &[
 "##,
         r##"    if (JS_GET_FLAG('WEB_PEERS') &&
         isJsInterop(obj) &&
-        JS<bool>('!', '#(#) != null', _nativeClassByTag, obj)) {
+        JS<bool>('!', '#(#) != null', _nativeClassByTag, obj) &&
+        !isJsInterop(obj)) {
       return dload(obj, field);
     }
     if (isJsInterop(obj)) return JS('', '#[#]', obj, f);
@@ -301,7 +353,8 @@ const PATCHES: &[Patch] = &[
 "##,
         r##"    if (JS_GET_FLAG('WEB_PEERS') &&
         isJsInterop(obj) &&
-        JS<bool>('!', '#(#) != null', _nativeClassByTag, obj)) {
+        JS<bool>('!', '#(#) != null', _nativeClassByTag, obj) &&
+        !isJsInterop(obj)) {
       return dput(obj, field, value);
     }
     if (isJsInterop(obj)) return JS('', '#[#] = #', obj, f, value);
@@ -316,7 +369,8 @@ const PATCHES: &[Patch] = &[
   if (JS_GET_FLAG('WEB_PEERS') &&
       ftype == null &&
       isJsInterop(obj) &&
-      JS<bool>('!', '#(#) != null', _nativeClassByTag, obj)) {
+      JS<bool>('!', '#(#) != null', _nativeClassByTag, obj) &&
+        !isJsInterop(obj)) {
     return callMethod(obj, name, typeArgs, args, named, displayName);
   }
 "##,
@@ -3182,6 +3236,25 @@ class NullThrownFromJavaScriptException implements Exception {
 "#,
     ),
     (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/patch/core_patch.dart",
+        "import 'dart:_foreign_helper' show JS;\n",
+        "import 'dart:_foreign_helper' show JS, JS_GET_FLAG;\n",
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/patch/core_patch.dart",
+        r#"  if (hash == null) {
+    hash = JS<int>('!', '(Math.random() * 0x3fffffff) | 0');
+"#,
+        r#"  if (hash == null) {
+    if (JS_GET_FLAG('HOST_VALUES') && dart.isHostObject(object)) {
+      return dart.hostIdentityHashCode(object);
+    }
+    hash = JS<int>('!', '(Math.random() * 0x3fffffff) | 0');
+"#,
+    ),
+    (
         JS_VALUES,
         "_internal/js_dev_runtime/private/interceptors.dart",
         r#"  int get hashCode => this ? (2 * 3 * 23 * 3761) : (269 * 811);
@@ -3300,7 +3373,7 @@ Type foreignObjectType() => JSObject;
         FOREIGN_TEXT,
         "_internal/js_dev_runtime/private/native_typed_data.dart",
         "import 'dart:_foreign_helper' show JS;\n",
-        "import 'dart:_foreign_helper' show JS, JS_CLASS_REF;\n",
+        "import 'dart:_foreign_helper' show JS, JS_CLASS_REF, JS_GET_FLAG;\n",
     ),
     // The type of typed data in the message of a failed cast and in the type of
     // a record is its `runtimeType`: in dart2js the classes have the interface
@@ -3364,17 +3437,719 @@ String readOnlyViewSafeText(obj) => "Instance of 'Native${obj.runtimeType}'";
 /// Whether [obj] is a list, a view or a buffer of JavaScript (all have a
 /// `byteLength`, which an object of a Dart class may have too): its class has
 /// the interface `TrustedGetRuntimeType` in dart2js.
-bool isNativeData(obj) => JS<bool>(
+bool isNativeData(obj) => JS_GET_FLAG('HOST_VALUES')
+    ? JS<bool>(
+        '!',
+        'typeof # == "object" && # !== null && !(# instanceof #)'
+            ' && (ArrayBuffer.isView(#) || #(#))',
+        obj, obj, obj, JS_CLASS_REF(Object), obj, _isBuffer, obj)
+    : JS<bool>('!', '# != null && #.byteLength != null && !(# instanceof #)',
+        obj, obj, obj, JS_CLASS_REF(Object));
+
+/// Whether an object is a buffer, of any window and whatever its tag: the getter of
+/// the length of one works on no other object. It throws for the others, so what has
+/// no such member is answered before.
+final _isBuffer = JS('', r'''((...types) => {
+  const lengths = types.filter((type) => type).map((type) => Object.getOwnPropertyDescriptor(type.prototype, "byteLength").get);
+  const works = (length, object) => {
+    try {
+      length.call(object);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+  return (object) => {
+    try {
+      if (!("byteLength" in object)) return false;
+    } catch (_) {
+      return false;
+    }
+    return lengths.some((length) => works(length, object));
+  };
+})(globalThis.ArrayBuffer, globalThis.SharedArrayBuffer)''');
+
+mixin _UnmodifiableTypedListMixin<N, L extends List<N>, TD extends TypedData>
+    implements TrustedGetRuntimeType {
+"#,
+    ),
+    // What is not an object of Dart, in a program that can have one of another
+    // realm or a `Proxy`. DDC reads the members and the class of an object as
+    // properties with a symbol, and the `get` trap of a proxy can answer any
+    // value: here they are read from the prototype, with the object as the
+    // receiver. Whether it is a list is what the engine says, as in dart2js. An
+    // object of Dart only pays the `instanceof`. `HOST_VALUES` is `true` in a
+    // program with JavaScript interop, and in one that only has the DOM if it
+    // reads a member whose value the scripts of the page choose
+    // (`dartforge_world::World::host_values_seen`).
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
+        r##"bool isJsInterop(obj) {
+"##,
+        r##"/// Whether [obj], which is not null, is an object or a function of JavaScript, or
+/// a function of Dart.
+bool isHostObject(obj) => JS<bool>(
     '!',
-    '# != null && #.byteLength != null && !(# instanceof #)',
+    '(typeof # == "object" || typeof # == "function") && !(# instanceof #)',
     obj,
     obj,
     obj,
     JS_CLASS_REF(Object));
 
-mixin _UnmodifiableTypedListMixin<N, L extends List<N>, TD extends TypedData>
-    implements TrustedGetRuntimeType {
-"#,
+/// The type of [f] if it is a function of Dart. A proxy answers any value for the
+/// key, or throws.
+Object? functionType(f) {
+  try {
+    final type = JS('', '#[#]', f, JS_GET_NAME(JsGetName.SIGNATURE_NAME));
+    if (JS<bool>('!', '# instanceof #', type, JS_CLASS_REF(rti.Rti))) return type;
+  } catch (_) {}
+  return null;
+}
+
+/// The member [symbol] that the prototype of [obj], an object of JavaScript, has.
+_hostMember(obj, symbol) => JS('',
+    'Reflect.get(Object(Object.getPrototypeOf(#)), #, #)', obj, symbol, obj);
+
+/// The class that the prototype of [obj], an object of JavaScript, has under [key],
+/// for a dynamic access; or its own when [obj] is the prototype of a native class. A
+/// proxy may answer any value for the key, so [obj] itself is asked last, and only for
+/// its own property.
+_hostPeer(obj, key) {
+  final classRef = _hostMember(obj, key);
+  if (classRef != null) {
+    // An object that only inherits from an array is not one.
+    return JS<bool>('!', '# === # && !Array.isArray(#)', classRef,
+            JS_CLASS_REF(JSArray), obj)
+        ? null
+        : classRef;
+  }
+  try {
+    return JS('', '#.call(#, #) ? #[#] : null', hOP, obj, key, obj, key);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// The native class of [obj], an object or a function of JavaScript, or null.
+_hostClass(obj) {
+  if (JS<bool>('!', 'typeof # == "function"', obj)) {
+    return functionType(obj) == null ? null : JS_CLASS_REF(JSFunction);
+  }
+  if (JS<bool>('!', 'Array.isArray(#)', obj)) {
+    knownArray(obj);
+    return JS_CLASS_REF(JSArray);
+  }
+  if (JS<bool>('!', '"BYTES_PER_ELEMENT" in Object(Object.getPrototypeOf(#))', obj)) {
+    // Typed data, or an object that only inherits from it.
+    _knownView(obj);
+    return JS('', '#.list(#)', _nativeClassByTag, obj);
+  }
+  var classRef = _hostMember(obj, _objectType);
+  if (classRef == null) classRef = JS('', '#(#)', _nativeClassByTag, obj);
+  if (classRef == null) return null;
+  // A native prototype, or an object that only inherits from an array.
+  return JS<bool>('!', '#.call(#, #) || # === #', hOP, obj, _objectType, classRef,
+          JS_CLASS_REF(JSArray))
+      ? null
+      : classRef;
+}
+
+/// Gives [obj], if it is typed data, the members of Dart of its kind if it does not
+/// have them: its prototype may be the one of another kind.
+void _knownView(obj) {
+  final type = JS('', '#.list(#)', _nativeClassByTag, obj);
+  if (type != null && JS<bool>('!', '#[#] !== #', obj, _objectType, type)) {
+    JS('', '#(#)', _nativeClassByTag, obj);
+  }
+}
+
+/// Gives [obj], an array, the members of Dart if it does not have them because it
+/// is of another window. A proxy may throw in both steps, and is an array anyway.
+void knownArray(obj) {
+  try {
+    if (JS<bool>('!', '# instanceof Array', obj)) return;
+  } catch (_) {}
+  adoptArray(obj);
+}
+
+/// [knownArray] for an array that is not known to be of this window.
+void adoptArray(obj) {
+  try {
+    JS('', '#(#)', _nativeClassByTag, obj);
+  } catch (_) {}
+}
+
+bool isJsInterop(obj) {
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_shared/lib/rti.dart",
+        r##"import 'dart:_recipe_syntax';
+"##,
+        r##"import 'dart:_recipe_syntax';
+import 'dart:_runtime' as host show adoptArray, functionType, knownArray;
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_shared/lib/rti.dart",
+        r##"  if (_Utils.isArray(object)) return true;
+"##,
+        r##"  if (_Utils.isArray(object)) {
+    if (JS_GET_FLAG('HOST_VALUES')) {
+      // `host.knownArray` here: the call of a function with a `try` costs as much
+      // as the test.
+      try {
+        if (JS<bool>('!', '# instanceof Array', object)) return true;
+      } catch (_) {}
+      host.adoptArray(object);
+    }
+    return true;
+  }
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_shared/lib/rti.dart",
+        r##"  if (_Utils.isArray(object)) {
+    return _arrayInstanceType(object);
+  }
+"##,
+        r##"  if (_Utils.isArray(object)) {
+    if (JS_GET_FLAG('HOST_VALUES')) host.knownArray(object);
+    return _arrayInstanceType(object);
+  }
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_shared/lib/rti.dart",
+        r##"  var signature = JS('', '#[#]', closure, signatureName);
+"##,
+        r##"  var signature = JS_GET_FLAG('HOST_VALUES')
+      ? host.functionType(closure)
+      : JS('', '#[#]', closure, signatureName);
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
+        r##"  if (JS('!', '#[#] != null', obj, _objectType)) return false;
+"##,
+        r##"  if (JS_GET_FLAG('HOST_VALUES')) {
+    if (_jsInstanceOf(obj, Object)) return false;
+    return _hostPeer(obj, _objectType) == null;
+  }
+  if (JS('!', '#[#] != null', obj, _objectType)) return false;
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
+        r##"  var constructor = JS('!', '#.constructor', obj);
+"##,
+        r##"  if (JS_GET_FLAG('HOST_VALUES') &&
+      JS<bool>('!', 'typeof # == "object" && !(# instanceof #)', obj, obj,
+          JS_CLASS_REF(Object))) {
+    final classRef = _hostPeer(obj, _objectType);
+    if (classRef != null) return classRef;
+  }
+  var constructor = JS('!', '#.constructor', obj);
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"      JS<bool>('!', '#[#] !== void 0 && !(# instanceof #)', obj,
+          extensionSymbol('toString'), obj, JS_CLASS_REF(Object))) {
+"##,
+        r##"      (JS_GET_FLAG('HOST_VALUES') && isHostObject(obj)
+          ? _hostClass(obj) != null && !_isForged(obj)
+          : JS<bool>('!', '#[#] !== void 0 && !(# instanceof #)', obj,
+              extensionSymbol('toString'), obj, JS_CLASS_REF(Object)))) {
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"    ? JS<bool>('!', '#[#] == null', obj, JS_GET_NAME(JsGetName.SIGNATURE_NAME))
+    : JS<bool>('!', '# != null && typeof # == "object" && !(# instanceof #)',
+"##,
+        r##"    ? (JS_GET_FLAG('HOST_VALUES')
+        ? functionType(obj) == null
+        : JS<bool>(
+            '!', '#[#] == null', obj, JS_GET_NAME(JsGetName.SIGNATURE_NAME)))
+    : JS<bool>('!', '# != null && typeof # == "object" && !(# instanceof #)',
+"##,
+    ),
+    // The values that are not objects, and the arrays, first, in the order of
+    // dart2js (`getInterceptor$`): no property is read, and the class is a constant.
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/runtime.dart",
+        r##"        JSArray,
+        JSFunction,
+        JSInt,
+        jsNull,
+        JSNumNotInt,
+"##,
+        r##"        JSArray,
+        JSBool,
+        JSFunction,
+        JSInt,
+        jsNull,
+        JSNumNotInt,
+        JSString,
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/rtti.dart",
+        r##"Object getInterceptorForRti(obj) {
+  var classRef;
+"##,
+        r##"Object getInterceptorForRti(obj) {
+  if (JS<bool>('!', 'typeof # == "number"', obj)) {
+    return JS<bool>('!', 'Math.floor(#) == #', obj, obj)
+        ? JS<Object>('!', '#.prototype', JS_CLASS_REF(JSInt))
+        : JS<Object>('!', '#.prototype', JS_CLASS_REF(JSNumNotInt));
+  }
+  if (JS<bool>('!', 'typeof # == "string"', obj)) {
+    return JS<Object>('!', '#.prototype', JS_CLASS_REF(JSString));
+  }
+  if (obj == null) return JS<Object>('!', '#.prototype', JS_CLASS_REF(Null));
+  if (JS<bool>('!', 'typeof # == "boolean"', obj)) {
+    return JS<Object>('!', '#.prototype', JS_CLASS_REF(JSBool));
+  }
+  if (JS<bool>('!', 'Array.isArray(#)', obj)) {
+    if (JS_GET_FLAG('HOST_VALUES')) knownArray(obj);
+    return JS<Object>('!', '#.prototype', JS_CLASS_REF(JSArray));
+  }
+  var classRef;
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/rtti.dart",
+        r##"        } else if (!JS('', '#.call(#, #)', hOP, obj, _objectType)) {
+          classRef = JS('', '#[#]', obj, _objectType);
+        }
+        // If there is no extension type then this object must not be from Dart.
+        if (JS_GET_FLAG('WEB_PEERS') && classRef == null) {
+"##,
+        r##"        } else if (JS_GET_FLAG('HOST_VALUES')) {
+          classRef = _hostClass(obj);
+        } else if (!JS('', '#.call(#, #)', hOP, obj, _objectType)) {
+          classRef = JS('', '#[#]', obj, _objectType);
+        }
+        // If there is no extension type then this object must not be from Dart.
+        if (!JS_GET_FLAG('HOST_VALUES') &&
+            JS_GET_FLAG('WEB_PEERS') &&
+            classRef == null) {
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/rtti.dart",
+        r##"          (JS('', '#[#]', obj, _objectType) != null &&
+              !JS('', '#.call(#, #)', hOP, obj, _objectType))) {
+"##,
+        r##"          (JS_GET_FLAG('HOST_VALUES')
+              ? _hostClass(obj) != null
+              : (JS('', '#[#]', obj, _objectType) != null &&
+                  !JS('', '#.call(#, #)', hOP, obj, _objectType)))) {
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/rtti.dart",
+        r##"      if (JS_GET_FLAG('WEB_PEERS') &&
+          JS<bool>('!', '#(#) != null', _nativeClassByTag, obj)) {
+        return rti.instanceType(obj);
+      }
+"##,
+        r##"      if (!JS_GET_FLAG('HOST_VALUES') &&
+          JS_GET_FLAG('WEB_PEERS') &&
+          JS<bool>('!', '#(#) != null', _nativeClassByTag, obj)) {
+        return rti.instanceType(obj);
+      }
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/rtti.dart",
+        r##"    case "function":
+"##,
+        r##"    case "function":
+      if (JS_GET_FLAG('HOST_VALUES')) return functionType(obj) ?? TYPE_REF<JavaScriptFunction>();
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/rtti.dart",
+        r##"      case 'function':
+"##,
+        r##"      case 'function':
+        if (JS_GET_FLAG('HOST_VALUES')) {
+          classRef = functionType(obj) == null
+              ? JS_CLASS_REF(JavaScriptFunction)
+              : JS_CLASS_REF(Function);
+          break;
+        }
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
+        r##"    return JS('!', '#[#] == null', obj, JS_GET_NAME(JsGetName.SIGNATURE_NAME));
+"##,
+        r##"    return JS_GET_FLAG('HOST_VALUES')
+        ? functionType(obj) == null
+        : JS('!', '#[#] == null', obj, JS_GET_NAME(JsGetName.SIGNATURE_NAME));
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"    ftype = JS<rti.Rti?>('', '#[#]', f, JS_GET_NAME(JsGetName.SIGNATURE_NAME));
+"##,
+        r##"    ftype = JS_GET_FLAG('HOST_VALUES')
+        ? JS<rti.Rti?>('', '#', functionType(f))
+        : JS<rti.Rti?>('', '#[#]', f, JS_GET_NAME(JsGetName.SIGNATURE_NAME));
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"  var probe = JS('', '#[#]', x, extensionSymbol('_equals'));
+"##,
+        r##"  if (JS_GET_FLAG('HOST_VALUES') && !JS<bool>('!', '# instanceof #', x, JS_CLASS_REF(Object))) {
+    return _hostEquals(x, y);
+  }
+  var probe = JS('', '#[#]', x, extensionSymbol('_equals'));
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"  var probe = JS('', '#[#]', obj, extensionSymbol('hashCode'));
+"##,
+        r##"  var probe = JS('', '#[#]', obj, extensionSymbol('hashCode'));
+  if (JS_GET_FLAG('HOST_VALUES') && isHostObject(obj)) {
+    return _hostHashCode(obj, probe);
+  }
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"  if (obj == null) return 'null';
+"##,
+        r##"  if (obj == null) return 'null';
+  if (JS_GET_FLAG('HOST_VALUES') && isHostObject(obj)) return _hostText(obj);
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"  if (obj == null) return "null";
+"##,
+        r##"  if (obj == null) return "null";
+  if (JS_GET_FLAG('HOST_VALUES') && isHostObject(obj)) return _hostText(obj);
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"extensionSymbol(String name) => JS('', 'dartx[#]', name);
+"##,
+        r##"extensionSymbol(String name) => JS('', 'dartx[#]', name);
+
+/// Whether [obj] is an array without the members of Dart, or that invents them.
+bool _isForged(obj) {
+  final name = extensionSymbol('toString');
+  try {
+    return JS<bool>('!', 'Array.isArray(#) && #[#] !== #.prototype[#]', obj, obj,
+        name, JS_CLASS_REF(JSArray), name);
+  } catch (_) {
+    return true;
+  }
+}
+
+/// Whether [x], which is not an object of a class of Dart, a number, a string, a
+/// boolean or null, is equal to [y]: only a function of Dart and a few native
+/// classes, such as `DomRectReadOnly`, have an `operator ==`.
+bool _hostEquals(x, y) {
+  if (JS<bool>('!', '# === #', x, y)) return true;
+  if (JS<bool>('!', 'typeof # != "object" && typeof # != "function"', x, x)) {
+    return false;
+  }
+  final classRef = _hostClass(x);
+  if (classRef == null ||
+      JS<bool>('!', '# === #', classRef, JS_CLASS_REF(JSArray)) ||
+      JS<bool>('!', 'typeof # == "function"', x) &&
+          (JS<bool>('!', 'typeof # != "function"', y) || functionType(y) == null)) {
+    return false;
+  }
+  return JS<bool>('!', '#.prototype[#].call(#, #)', classRef,
+      extensionSymbol('_equals'), x, y);
+}
+
+/// The text of [obj], an object or a function of JavaScript.
+String _hostText(obj) {
+  if (JS<bool>('!', 'Array.isArray(#)', obj)) return JSArray.foreignText(obj);
+  // A function may be one of Dart that JavaScript got (`toJS`).
+  final classRef = JS<bool>('!', 'typeof # == "function"', obj)
+      ? JS_CLASS_REF(JSFunction)
+      : _hostClass(obj);
+  return classRef == null
+      ? JS<String>('!', 'String(#)', obj)
+      : JS<String>('!', '#.prototype[#].call(#)', classRef,
+          extensionSymbol('toString'), obj);
+}
+
+/// The tear-off of `toString` of [obj]: two of the same object are equal.
+String Function() _hostTextTearoff(obj) {
+  final tear = () => _hostText(obj);
+  _bound(tear, obj, 'toString', TYPE_REF<String Function()>());
+  return tear;
+}
+
+/// The same for `noSuchMethod`: no native class has one of its own.
+dynamic Function(Invocation) _hostNoSuchMethodTearoff(obj) {
+  final tear = (Invocation invocation) => noSuchMethod(obj, invocation);
+  _bound(tear, obj, 'noSuchMethod', TYPE_REF<dynamic Function(Invocation)>());
+  return tear;
+}
+
+/// Gives [tear] its [type], and what the equality of two tear-offs compares.
+void _bound(tear, obj, String name, Object type) {
+  JS('', '#[#] = #', tear, JS_GET_NAME(JsGetName.SIGNATURE_NAME), type);
+  JS('', '#._boundObject = #', tear, obj);
+  JS('', '#._boundMethod = #._boundName = #._boundMethodTarget = #', tear, tear,
+      tear, name);
+}
+
+/// Whether [obj], not null, has the member [symbol] of Dart.
+bool _hostHasMember(obj, symbol) {
+  if (!isHostObject(obj)) return JS<bool>('!', '#[#] != null', obj, symbol);
+  final classRef = _hostClass(obj);
+  return classRef != null && JS<bool>('!', '#.prototype[#] != null', classRef, symbol);
+}
+
+/// The hash code of [obj], an object or a function of JavaScript, which answered
+/// [probe] for the member of Dart. The answer is the one of an array or of an object
+/// of the browser if the prototype has the member; a proxy answers for any name, and
+/// may give another number each time.
+int _hostHashCode(obj, probe) {
+  final name = extensionSymbol('hashCode');
+  if (JS<bool>('!', 'typeof # == "number" && # in Object(Object.getPrototypeOf(#))',
+      probe, name, obj)) {
+    return JS<int>('!', '#', probe);
+  }
+  final kept = _keptHashCode(obj);
+  if (kept != null) return kept;
+  final classRef = _hostClass(obj);
+  return classRef == null
+      ? hostIdentityHashCode(obj)
+      : JS<int>('!', 'Reflect.get(#.prototype, #, #)', classRef, name, obj);
+}
+
+/// The hash code of [owner], an object of JavaScript without a class in Dart, kept in
+/// it: a proxy gives the one of its target, or itself, or any other value.
+class _HostHashCode {
+  final owner;
+  final int value;
+  _HostHashCode(this.owner, this.value);
+}
+
+final _hostHashCodeKey = JS('', 'Symbol("hostHashCode")');
+
+int? _keptHashCode(obj) {
+  try {
+    final kept = JS('', '#[#]', obj, _hostHashCodeKey);
+    if (JS<bool>('!', '# instanceof #', kept, JS_CLASS_REF(_HostHashCode))) {
+      final known = JS<_HostHashCode>('!', '#', kept);
+      if (JS<bool>('!', '# === #', known.owner, obj)) return known.value;
+    }
+  } catch (_) {
+    // A proxy that throws.
+  }
+  return null;
+}
+
+/// `identityHashCode` of [obj], an object or a function of JavaScript that has none
+/// yet. It is kept in the object, as dart2js does with one of the browser and DDC
+/// with any. One that does not keep it, because it is frozen or a proxy, has 0, as
+/// every object without a class has in dart2js. So has a proxy of an object that keeps
+/// its own, and the other way round: the hash code of neither changes.
+int hostIdentityHashCode(obj) {
+  final kept = _keptHashCode(obj);
+  if (kept != null) return kept;
+  final hash = JS<int>('!', '(Math.random() * 0x3fffffff) | 0');
+  try {
+    if (!JS<bool>('!', 'Object.isExtensible(#)', obj)) return 0;
+    if (JS<bool>('!', 'typeof # == "function"', obj) || _hostClass(obj) != null) {
+      JS('', '#[#] = #', obj, identityHashCode_, hash);
+      if (JS<bool>('!', '#[#] === #', obj, identityHashCode_, hash)) return hash;
+      JS('', 'delete #[#]', obj, identityHashCode_);
+    } else if (!JS<bool>('!', '#.call(#, #)', hOP, obj, _hostHashCodeKey)) {
+      // Not enumerable: a copy of the object does not get it.
+      JS('', 'Object.defineProperty(#, #, {value: #, configurable: true})', obj,
+          _hostHashCodeKey, _HostHashCode(obj, hash));
+      if (_keptHashCode(obj) == hash) return hash;
+      JS('', 'delete #[#]', obj, _hostHashCodeKey);
+    }
+  } catch (_) {
+    // A proxy that throws: this code is strict.
+  }
+  return 0;
+}
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"noSuchMethod(obj, Invocation invocation) {
+  if (obj == null ||
+"##,
+        r##"noSuchMethod(obj, Invocation invocation) {
+  if (obj == null ||
+      // No native class has one of its own.
+      JS_GET_FLAG('HOST_VALUES') && isHostObject(obj) ||
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"  var probe = JS<Type?>('', '#[#]', obj, extensionSymbol('runtimeType'));
+"##,
+        r##"  if (JS_GET_FLAG('HOST_VALUES') && isHostObject(obj)) {
+    final classRef = JS<bool>('!', 'typeof # == "function"', obj)
+        ? JS_CLASS_REF(JSFunction)
+        : _hostClass(obj) ?? JS_CLASS_REF(LegacyJavaScriptObject);
+    return JS<Type>('!', 'Reflect.get(#.prototype, #, #)', classRef,
+        extensionSymbol('runtimeType'), obj);
+  }
+  var probe = JS<Type?>('', '#[#]', obj, extensionSymbol('runtimeType'));
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"JS<bool>('!', '#[#] != null', obj, _extensionType)"##,
+        r##"(JS_GET_FLAG('HOST_VALUES')
+          ? !_jsInstanceOf(obj, Object) && _hostPeer(obj, _extensionType) != null
+          : JS<bool>('!', '#[#] != null', obj, _extensionType))"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"dynamic Function(Invocation) noSuchMethodTearoff(obj) {
+"##,
+        r##"dynamic Function(Invocation) noSuchMethodTearoff(obj) {
+  if (JS_GET_FLAG('HOST_VALUES') && obj != null && isHostObject(obj)) {
+    return _hostNoSuchMethodTearoff(obj);
+  }
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/js_array.dart",
+        r##"  String toString() => ListBase.listToString(this);
+"##,
+        r##"  String toString() => ListBase.listToString(this);
+
+  /// The text of [list], an array of JavaScript, which may not answer with the
+  /// members of this class: its length and its elements are all that is asked, in
+  /// the order of `listToString`.
+  static String foreignText(list) {
+    if (isToStringVisiting(list)) return '[...]';
+    toStringVisiting.add(list);
+    try {
+      final length = JS<int>('!', '#.length', list);
+      var text = '[';
+      for (var i = 0;; i++) {
+        if (JS<bool>('!', '#.length !== #', list, length)) {
+          throw ConcurrentModificationError(list);
+        }
+        if (JS<bool>('!', '!(# < #)', i, length)) return '$text]';
+        text = '$text${i == 0 ? '' : ', '}${JS('', '#[#]', list, i)}';
+      }
+    } finally {
+      toStringVisiting.removeLast();
+    }
+  }
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/types.dart",
+        r##"  return JS<bool>(
+      '!', '#[#] != null', obj, JS_GET_NAME(JsGetName.SIGNATURE_NAME));
+"##,
+        r##"  return JS_GET_FLAG('HOST_VALUES')
+      ? functionType(obj) != null
+      : JS<bool>(
+          '!', '#[#] != null', obj, JS_GET_NAME(JsGetName.SIGNATURE_NAME));
+"##,
+    ),
+    // A dynamic access of a proxy that does not know the names of Dart, and answers
+    // `undefined`: the member is the one of the prototype. Any other object answers it
+    // itself, and only pays the test of the value.
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"    if (hasField(typeSigHolder, f) || hasGetter(typeSigHolder, f))
+      return JS('', '#[#]', obj, f);
+"##,
+        r##"    if (hasField(typeSigHolder, f) || hasGetter(typeSigHolder, f)) {
+      final value = JS('', '#[#]', obj, f);
+      return JS_GET_FLAG('HOST_VALUES') &&
+              JS<bool>('!', '# === void 0', value) &&
+              obj != null &&
+              isHostObject(obj)
+          ? _hostMember(obj, f)
+          : value;
+    }
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"  return _checkAndCall(f, ftype, obj, typeArgs, args, named, displayName);
+"##,
+        r##"  if (JS_GET_FLAG('HOST_VALUES') &&
+      JS<bool>('!', '# === void 0', f) &&
+      ftype != null &&
+      obj != null &&
+      isHostObject(obj)) {
+    f = _hostMember(obj, symbol);
+  }
+  return _checkAndCall(f, ftype, obj, typeArgs, args, named, displayName);
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/types.dart",
+        r##"  return JS<bool>('!', '#.# != null', obj, rti.interfaceTypeRecipePropertyName);
+"##,
+        r##"  return JS_GET_FLAG('HOST_VALUES')
+      ? JS<bool>('!', 'typeof #.# == "string"', obj,
+          rti.interfaceTypeRecipePropertyName)
+      : JS<bool>('!', '#.# != null', obj, rti.interfaceTypeRecipePropertyName);
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"  final tear = JS<String Function()>('!', '() => String(#)', obj);
+"##,
+        r##"  if (JS_GET_FLAG('HOST_VALUES')) return _hostTextTearoff(obj);
+  final tear = JS<String Function()>('!', '() => String(#)', obj);
+"##,
     ),
 ];
 
@@ -3426,6 +4201,18 @@ const ONLY_3_6: &[(&str, &str)] = &[
     (
         "ddc_runtime/operations.dart",
         "  return bind(obj, 'toString', null);\n",
+    ),
+    (
+        "ddc_runtime/operations.dart",
+        "      JS<bool>('!', '#[#] !== void 0 && !(# instanceof #)', obj,\n",
+    ),
+    (
+        "ddc_runtime/operations.dart",
+        "dynamic Function(Invocation) noSuchMethodTearoff(obj) {\n",
+    ),
+    (
+        "ddc_runtime/operations.dart",
+        "  final tear = JS<String Function()>(",
     ),
 ];
 
@@ -3634,8 +4421,22 @@ const FOREIGN_TEXT: Option<&str> = Some("DARTFORGE_JSPROD_FOREIGN_TEXT");
 /// The switch of the errors and the objects of primitives of JavaScript.
 const JS_VALUES: Option<&str> = Some("DARTFORGE_JSPROD_JS_VALUES");
 
+/// The switch of the members of what is not an object of Dart.
+const HOST_OBJECTS: Option<&str> = Some("DARTFORGE_JSPROD_HOST_OBJECTS");
+
 /// The switch of the runtime type of a list.
 const LIST_TYPE: Option<&str> = Some("DARTFORGE_JSPROD_LIST_TYPE");
+
+/// Whether the patches of `DARTFORGE_JSPROD_HOST_OBJECTS` are applied. Others use
+/// their functions, behind `JS_GET_FLAG('HOST_VALUES')`, which is `false` without them.
+pub fn host_objects() -> bool {
+    [
+        dartforge_elements::env_switch!("DARTFORGE_JSPROD_SDK_PATCHES"),
+        dartforge_elements::env_switch!("DARTFORGE_JSPROD_HOST_OBJECTS"),
+    ]
+    .iter()
+    .all(|v| v.is_none_or(|v| v != "0"))
+}
 
 /// Whether the patch of `switch` is left out: the switch set to `0`. The
 /// `JSArray` patches are also left out under the experimental fresh-list
@@ -4004,6 +4805,7 @@ mod tests {
         "var result =",
         "final class NativeByteBuffer extends JavaScriptObject implements ByteBuffer {",
         "if (trace.isEmpty || _jsObjectMissingTrace != null) {",
+        "return JS<bool>(",
         "'return new RegExp(#, # + # + # + # + #);'",
     ];
 

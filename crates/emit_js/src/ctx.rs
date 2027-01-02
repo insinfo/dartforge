@@ -96,6 +96,9 @@ pub struct Facts {
     /// members accessed through `dartx`.
     pub ext_set: HashSet<ClassId>,
     pub native_set: HashSet<ClassId>,
+    /// An object of another window or a `Proxy` can come
+    /// ([`Program::needs_native_dispatch`]), and the library has the patches for it.
+    pub native_dispatch: bool,
     /// Direct supertypes (types instantiated in terms of the class's parameters).
     pub class_supers: Vec<Vec<Ty>>,
     pub class_params: Vec<Vec<TyParam>>,
@@ -542,6 +545,7 @@ impl<'a> Ctx<'a> {
             future_or: find_class("dart:async", "FutureOr"),
             js_object_ic: find_class("dart:_interceptors", "JSObject"),
             javascript_object: find_class("dart:_interceptors", "JavaScriptObject"),
+            native_dispatch: program.needs_native_dispatch() && crate::sdk_patches::host_objects(),
             ..Facts::default()
         };
         // Interop comes before the hierarchy: interop extension types are not
