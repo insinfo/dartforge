@@ -534,6 +534,73 @@ _canonicalMember(obj, name) {
     }
 "##,
     ),
+    // A dynamic call of a field or a getter is a call of its value, which refuses
+    // it by itself: a function, or `null`, has no `noSuchMethod` but that of
+    // `Object`. DDC gives it to the `noSuchMethod` of the object that has the member
+    // (UP194). The value is the one that is called, and not the `call` of an object,
+    // and a method has its type in the class, so nothing more is asked when the call
+    // is accepted (JS386; the development profile has the same, `patch_dart_sdk`).
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"  var originalTarget = JS<bool>('!', '# === void 0', obj) ? f : obj;
+"##,
+        r##"  var originalTarget = JS<bool>('!', '# === void 0', obj) ? f : obj;
+  final value = f;
+"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"    ftype = JS<rti.Rti?>('', '#[#]', f, JS_GET_NAME(JsGetName.SIGNATURE_NAME));
+  }
+"##,
+        r##"    ftype = JS<rti.Rti?>('', '#[#]', f, JS_GET_NAME(JsGetName.SIGNATURE_NAME));
+    if (ftype != null &&
+        JS<bool>('!', '# === # && # !== void 0', f, value, obj)) {
+      originalTarget = f;
+      displayName = 'call';
+    }
+  }
+"##,
+    ),
+    // The same for a field that holds `null`, which is not a member that does not
+    // exist, nor one with a setter alone. A function has no field: `caller` and
+    // `arguments` are of JavaScript.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"  // No such method if dart object and ftype is missing.
+"##,
+        r##"  if (f == null &&
+      ftype == null &&
+      obj != null &&
+      JS<bool>('!', '''((o) => {
+        while (o !== null && !Object.prototype.hasOwnProperty.call(o, #)) o = Object.getPrototypeOf(o);
+        const member = o === null ? null : Object.getOwnPropertyDescriptor(o, #);
+        return member !== null && (member.get !== void 0 || "value" in member);
+      })(typeof # == "function" ? null : Object(#))''', symbol, symbol, obj, obj)) {
+    return _checkAndCall(
+        null, null, JS('', 'void 0'), typeArgs, args, named, 'call');
+  }
+  // No such method if dart object and ftype is missing.
+"##,
+    ),
+    // The named arguments of a refused dynamic call, the only ones that get here, come
+    // in the order of their names, as on the VM and in dart2js.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"    if (namedArgs == null) return const {};
+"##,
+        r##"    if (namedArgs == null) return const {};
+    namedArgs = JS('', '''((named) => {
+      const sorted = Object.create(null);
+      for (const name of Object.getOwnPropertyNames(named).sort()) sorted[name] = named[name];
+      return sorted;
+    })(#)''', namedArgs);
+"##,
+    ),
     // A refused dynamic call of a generic method tells `noSuchMethod` the type arguments
     // that it has, and not the default ones, as in dart2js.
     (

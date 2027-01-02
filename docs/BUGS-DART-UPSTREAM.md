@@ -187,6 +187,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP214 | dartdevc | programa válido lança | chamar um campo ou *getter* cujo tipo é um parâmetro de tipo com uma classe que tem `call` no limite: `greeter()`, com `G extends Greeter`, vira uma chamada de função do JavaScript sobre o objeto, e dá `TypeError` | continua no 3.14.5 | não buscado |
 | UP215 | dartdevc | programa válido termina com erro | lançar, ou receber num `await`, um objeto do JavaScript que não aceita propriedade nova (`Object.freeze`, `Object.seal`, um `Proxy`): o `catch` recebe outro erro, e depois do `await` a função não continua | continua no 3.14.5 | não buscado |
 | UP217 | dartdevc | resultado errado sem aviso | um `LinkedHashSet` ou `LinkedHashMap` com `equals` e `hashCode` próprios junta `-0.0` e `0.0` mesmo quando a igualdade os separa, e guarda `0.0` quando ela os junta | continua no 3.14.5 | talvez relacionada: [#65054](https://github.com/dart-lang/sdk/issues/65054), aberta |
+| UP230 | Compilador comum (CFE) | programa válido derruba o compilador | `o.hashCode(1)`, com `o` de tipo `dynamic`: a VM e o dart2js param com "Crash when compiling"; o `dart analyze` aceita | continua no 3.14.5 | não buscado |
+| UP238 | dart2js `-O1` a `-O4` | resultado errado sem aviso | `o.missing.runtimeType == int` dá `true` para um texto que o `noSuchMethod` devolveu, quando outra classe tem um *getter* `missing` que dá `int` | continua no 3.14.5 | não buscado |
 | UP220 | dart2js `-O3`, `-O4` | programa válido derruba o compilador | uma função local genérica com a variável de tipo da função de fora no limite, `S extends T`: "Internal Error: Runtime type information not available for type_variable_local" | continua no 3.14.5 | não buscado |
 | UP221 | dartdevc | programa válido derruba o compilador | um método genérico herdado, que uma interface torna `covariant` num parâmetro cujo tipo usa a variável de tipo do método (`List<T> rest`): "Type parameter … was not found in the unbound parameters" | continua no 3.14.5 | não buscado |
 | UP222 | dartdevc | resultado errado sem aviso | o método de um *mixin*, com um tipo mais estreito que o do parâmetro `covariant` da superclasse, não confere o argumento, nem por `super` | continua no 3.14.5 | não buscado |
@@ -4000,6 +4002,53 @@ void main() {
 - **Actual:** `dart run` and `dart compile js` of 3.6.2 print `int` and `dynamic`.
 - **Notes:** the same with `?[i]`, with the writes `E(x).w = v`, `E(x)[i] = v`, `E(x).w += v` and `E(x).w++`, null-aware or not, and when the extension has written type arguments. So 3.6.2 accepts `E(same(q))?.half` with an `int? q` and `T same<T>(T v)`, which `dart analyze` 3.6.2 refuses.
 - *Origem:* FE130, 02/01/2027.
+
+### UP230
+
+**CFE: a dynamic call of `hashCode` crashes the compiler**
+
+```dart
+void main() {
+  dynamic o = 1;
+  try {
+    print(o.hashCode(1));
+  } on NoSuchMethodError {
+    print('NoSuchMethodError');
+  }
+}
+```
+
+- **Expected:** `NoSuchMethodError`: `hashCode` is a getter of `Object`, its value is an `int`, and an `int` has no method `call`. Or a compile-time error, as for `o.runtimeType()` ("'runtimeType' isn't a function or method and can't be invoked") and for `(o.hashCode)(1)` ("The method 'call' isn't defined for the type 'int'").
+- **Actual:** the VM and `dart compile js` of 3.6.2 stop with "Crash when compiling … Null check operator used on a null value", and those of 3.14.5 with "Crash when compiling … Unsupported operation: Unexpected target kind ObjectAccessTarget(ObjectAccessTargetKind.dynamic,null)". `dart analyze` of both versions reports no issue.
+- **Notes:** the receiver is `dynamic` and the name is a getter of `Object`, so the call goes to `_finishFieldGetterInvocation` (`pkg/front_end/lib/src/type_inference/inference_visitor_base.dart`), whose `switch` on the kind of the target has no case for `dynamic`: its comment says that a getter of `Object` with a function type would be needed to get there. dartforge compiles the program, which throws `NoSuchMethodError`.
+- *Origem:* 01/01/2027, tabela da JS386.
+
+### UP238
+
+**dart2js: `runtimeType ==` forgets the values that `noSuchMethod` gives when another class has the member**
+
+```dart
+class A {
+  @override
+  dynamic noSuchMethod(Invocation i) => 'text';
+}
+
+class B {
+  dynamic get missing => 1;
+}
+
+void main() {
+  for (final dynamic o in [A(), B()]) {
+    final Object? value = o.missing;
+    print(value.runtimeType == int);
+  }
+}
+```
+
+- **Expected:** `false` and `true`, as the VM and `dart compile js -O0` of 3.6.2 and of 3.14.5 print.
+- **Actual:** `true` and `true` with `-O1`, `-O2` and `-O4` of both versions. `value.runtimeType == String` is `false` for the text, and `value is String` is `true`.
+- **Notes:** without the class `B` the answer is right. dartforge prints `false` and `true` at every level.
+- *Origem:* 02/01/2027, tabela da JS386.
 
 ## Como repetir
 

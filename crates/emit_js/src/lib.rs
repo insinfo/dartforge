@@ -1570,6 +1570,11 @@ pub fn require_supported_sdk(sdk: &dartforge_elements::sdk::SdkLayout) -> Result
 ///   (JS230; the production profile writes the SDK with one shape).
 /// * a member that only `int` has does not exist on a dynamic number that is not
 ///   an integer (JS150; the production profile patches `operations.dart`).
+/// * a dynamic call that the value of a field or a getter refuses, or that finds
+///   `null` there, is refused by that value, and not by the `noSuchMethod` of the
+///   object that has the member, and a refused call has its named arguments in the
+///   order of their names (JS386; the production profile patches
+///   `operations.dart`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1580,6 +1585,29 @@ pub fn require_supported_sdk(sdk: &dartforge_elements::sdk::SdkLayout) -> Result
 /// ```
 pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
     const EDITS: &[(&str, &str)] = &[
+        (
+            r#"  let originalTarget = obj === void 0 ? f : obj;
+"#,
+            r#"  let originalTarget = obj === void 0 ? f : obj;
+  let value = f;
+"#,
+        ),
+        (
+            r#"    ftype = f[dart._functionRti];
+  }
+"#,
+            r#"    ftype = f[dart._functionRti];
+    if (ftype != null && f === value && obj !== void 0) {
+      originalTarget = f;
+      displayName = "call";
+    }
+  }
+"#,
+        ),
+        (
+            "dart.getOwnPropertyNames(namedArgs)",
+            "dart.getOwnPropertyNames(namedArgs).sort()",
+        ),
         (
             "dart._canonicalMember = function _canonicalMember(obj, name) {\n",
             r#"dart._isOnlyOfInt = function _isOnlyOfInt(n) {
@@ -1822,7 +1850,7 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
         ),
         (
             "  if (ftype != null && dart_rti.isGenericFunctionType(ftype) && typeArgs == null) {\n    typeArgs = dart.getMethodDefaultTypeArgs(obj, symbol);\n  }\n  return dart._checkAndCall(f, ftype, obj, typeArgs, args, named, displayName);\n",
-            "  let defaults = ftype != null && typeArgs == null && dart_rti.isGenericFunctionType(ftype) ? dart.getMethodDefaultTypeArgs(obj, symbol) : null;\n  return dart._checkAndCall(f, ftype, obj, typeArgs, args, named, displayName, void 0, defaults);\n",
+            "  let defaults = ftype != null && typeArgs == null && dart_rti.isGenericFunctionType(ftype) ? dart.getMethodDefaultTypeArgs(obj, symbol) : null;\n  if (f == null && ftype == null && obj != null && ((o) => {\n    while (o !== null && !Object.prototype.hasOwnProperty.call(o, symbol)) o = Object.getPrototypeOf(o);\n    const member = o === null ? null : Object.getOwnPropertyDescriptor(o, symbol);\n    return member !== null && (member.get !== void 0 || \"value\" in member);\n  })(typeof obj == \"function\" ? null : Object(obj))) {\n    return dart._checkAndCall(null, null, void 0, typeArgs, args, named, \"call\");\n  }\n  return dart._checkAndCall(f, ftype, obj, typeArgs, args, named, displayName, void 0, defaults);\n",
         ),
         (
             "    if (named != null) args.push(named);\n    return f.apply(obj, args);\n  }\n  if (dart_rti.isGenericFunctionType(ftype)) {\n",
