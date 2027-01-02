@@ -83,5 +83,6 @@ vm.runInThisContext(`(() => {${source}
 })()`);
 HTMLDocument.prototype.querySelector = other;
 globalThis.fire = (e, type) => e.fire(type);
+Object.setPrototypeOf(globalThis, Window.prototype);
 globalThis.requestAnimationFrame = f => { f(1.5); return 9; };
 globalThis.cancelAnimationFrame = () => {};
