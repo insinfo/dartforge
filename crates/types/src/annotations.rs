@@ -889,6 +889,20 @@ pub(crate) fn written_element(
     }
 }
 
+/// The static field `name` of the extension `e`. It has no getter, so that
+/// `ExtensionElement::static_members` does not have it.
+pub(crate) fn extension_static_field(
+    program: &Program,
+    e: dartforge_elements::model::ExtensionId,
+    name: SymbolId,
+) -> Option<dartforge_elements::model::VariableId> {
+    let mut fields = program.extension(e).fields.iter().copied();
+    fields.find(|&v| {
+        let v = program.variable(v);
+        v.static_ && v.name == name
+    })
+}
+
 /// The variable whose value is the annotation `m`, written in unit `u` on a
 /// declaration of the library or, with `class`, on a member of that class:
 /// `@x`, `@p.x`, `@C.x`, `@p.C.x` and the static `@x` of the class itself, where `C` may
@@ -917,10 +931,7 @@ pub fn annotated_constant(
     // The static `name` of a class, an extension or the class that a `typedef` names.
     let static_of = |of: Element, name: SymbolId| match of {
         Element::Class(c) => of_class(c, name),
-        Element::Extension(e) => {
-            let f = *program.extensions[e.0 as usize].static_members.get(&name)?;
-            program.function(f).variable
-        }
+        Element::Extension(e) => extension_static_field(program, e, name),
         Element::Typedef(t) => match table.get(outline.typedefs[t.0 as usize].target_type) {
             crate::Type::Interface { class, .. } => of_class(*class, name),
             _ => None,

@@ -41,6 +41,15 @@ typedef OfBase = Base;
 
 extension Marks on int {
   static const ofExtension = JSExport('fromExtension');
+  static const whole = JSExport();
+  static const name = 'byArgument';
+}
+
+@Marks.whole
+class WholeByExtension {
+  int byExtension = 1;
+  @JSExport(Marks.name)
+  int b = 2;
 }
 
 @exported
@@ -104,6 +113,11 @@ class OnlyByTypedef {
   int value = 1;
 }
 
+class OnlyByExtension {
+  @Marks.ofExtension
+  int value = 1;
+}
+
 class OnlyInside {
   static const mark = JSExport('onlyInside');
   @mark
@@ -123,4 +137,6 @@ void main() {
   print(names(createJSInteropWrapper(OnlyWide())));
   print(names(createJSInteropWrapper(OnlyByTypedef())));
   print(names(createJSInteropWrapper(OnlyInside())));
+  print(names(createJSInteropWrapper(WholeByExtension())));
+  print(names(createJSInteropWrapper(OnlyByExtension())));
 }
