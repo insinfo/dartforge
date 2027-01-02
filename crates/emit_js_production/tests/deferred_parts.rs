@@ -56,14 +56,18 @@ again 6
 /// by name.
 fn compile(dir: &Path, level: &str) -> Vec<(String, String)> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/deferred_parts");
+    compile_file(dir, &[level], &source.join("main.dart"))
+}
+
+fn compile_file(dir: &Path, options: &[&str], source: &Path) -> Vec<(String, String)> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"));
     if let Some(sdk) = std::env::var_os("DARTFORGE_DART_SDK") {
         command.arg("--sdk").arg(PathBuf::from(sdk).join("lib"));
     }
     stdout(
         command
-            .arg(level)
-            .arg(source.join("main.dart"))
+            .args(options)
+            .arg(source)
             .arg("-o")
             .arg(dir.join("main.dart.js"))
             .output()
@@ -163,4 +167,55 @@ fn deferred_imports_load_their_part_files() {
         );
         assert_eq!(node(dir, &[]), failed, "{level}");
     }
+}
+
+/// Each file uses only names of the initial file, of its own, or of a part
+/// that every load of it also brings (`tests/support/part_names.mjs`), in every
+/// program of the corpus with a deferred import.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node"]
+fn every_name_of_a_part_is_loaded_with_it() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let checker = root.join("tests/support/part_names.mjs");
+    let mut programs = vec![root.join("tests/programs/deferred_parts/main.dart")];
+    let corpus = root.join("../../corpus/js");
+    for entry in std::fs::read_dir(&corpus).unwrap() {
+        let dir = entry.unwrap().path();
+        let main = dir.join("main.dart");
+        let defers = |file: &Path| {
+            file.extension().is_some_and(|x| x == "dart")
+                && std::fs::read_to_string(file).is_ok_and(|t| t.contains(" deferred as "))
+        };
+        if main.is_file()
+            && std::fs::read_dir(&dir)
+                .unwrap()
+                .any(|f| defers(&f.unwrap().path()))
+        {
+            programs.push(main);
+        }
+    }
+    programs.sort();
+    // The reader of the corpus did not lose the programs.
+    assert!(programs.len() >= 15, "{programs:?}");
+    let mut wrong = Vec::new();
+    for source in &programs {
+        for level in ["-O1", "-O2"] {
+            let scratch = Scratch::new();
+            compile_file(&scratch.0, &[level, "--no-minify"], source);
+            let output = Command::new("node")
+                .arg(&checker)
+                .arg(scratch.0.join("main.dart.js"))
+                .output()
+                .unwrap();
+            if !output.status.success() {
+                wrong.push(format!(
+                    "{} {level}\n{}{}",
+                    source.display(),
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

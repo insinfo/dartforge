@@ -1005,13 +1005,27 @@ pub(crate) fn push_accessor_pair(
     push_properties(body, lvar, &[one.1, other.1]);
 }
 
-/// Top-level functions and variables and extension statics of a library.
 /// The filter asks for the markers of the units of the file in parts
 /// ([`crate::filter::Liveness::unit_markers`]).
-fn unit_markers(ctx: &Ctx) -> bool {
+pub(crate) fn unit_markers(ctx: &Ctx) -> bool {
     ctx.filter.is_some_and(|f| f.unit_markers())
 }
 
+/// The start and the end of the comment before a [`marked_class`]. A string
+/// literal never has the control character (`js::string_literal`).
+pub const CLASS_MARK: (&str, &str) = ("/*\u{1}c", "*/");
+/// The comment after a [`marked_class`].
+pub const CLASS_MARK_END: &str = "/*\u{1}*/";
+
+/// `reference`, the class `c` at the right of an `instanceof`, between two
+/// comments: the unit of the class may not be loaded there, which only the
+/// grouping by unit knows (`own_sdk::regroup`, `emit_js_production`).
+pub(crate) fn marked_class(c: ClassId, reference: &str) -> String {
+    let (start, end) = CLASS_MARK;
+    format!("{start}{}{end}{reference}{CLASS_MARK_END}", c.0)
+}
+
+/// Top-level functions and variables and extension statics of a library.
 pub(crate) fn emit_library_rest(ctx: &Ctx, m: &ModState, lib: LibraryId, body: &mut Writer) {
     emit_library_rest_parts(ctx, m, lib, body, true, true);
 }

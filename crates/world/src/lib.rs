@@ -284,6 +284,14 @@ pub(crate) fn node(c: Cause) -> u32 {
     }
 }
 
+/// A use of `c` that needs its object in the graph of [`Engine::edges`]: an
+/// instance of `c` or of a subclass is made. [`node`] of a class is any other
+/// use (a type, a static member). The two high bits are zero, as in the root,
+/// which nothing uses.
+pub(crate) fn instance_node(c: ClassId) -> u32 {
+    c.0 + 1
+}
+
 /// Who pulled an element into the world (the first one that did).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
@@ -1281,10 +1289,9 @@ impl<'a> Computation<'a> {
     /// (`docs/JS-PRODUCAO-TAMANHO.md` §24): `initial` is the world of the
     /// initial file ([`Computation::split_deferred`] with the same roots); an
     /// element it does not have goes to the deferred imports whose entries reach
-    /// it in the recorded graph without passing through the initial file, and to
-    /// the initial file when none does. A deferred access inside the code of a
-    /// part may put an element in a larger shared unit than needed, never in one
-    /// that loads later. Instance members go with their class.
+    /// it in the recorded graph without passing through the initial file. What
+    /// the initial file itself may need once a part runs goes to all of them.
+    /// Instance members go with their class.
     pub fn units(&self, initial: &World) -> Units {
         units::compute(units::View::of(&self.engine), initial)
     }
@@ -1302,6 +1309,7 @@ impl<'a> Computation<'a> {
         self.engine.edges = None;
         self.engine.program_nodes = Default::default();
         self.engine.deferred_seen = Vec::new();
+        self.engine.deferred_uses = Vec::new();
     }
     /// The current world (a copy; the engine stays resumable).
     pub fn world(&self) -> World {
@@ -1579,6 +1587,14 @@ pub(crate) struct Engine<'a> {
     /// The deferred accesses met while [`Engine::edges`] is recorded (traversed,
     /// unlike [`Engine::deferred_entries`]).
     pub(crate) deferred_seen: Vec<(LibraryId, SymbolId, Element)>,
+    /// The importing library and the prefix of the deferred access being walked:
+    /// what it uses comes with the import ([`Engine::deferred_uses`]) and is no
+    /// edge.
+    pub(crate) in_deferred_access: Option<(LibraryId, SymbolId)>,
+    /// What the deferred accesses use while [`Engine::edges`] is recorded, by
+    /// importing library and prefix: the constructor of `p.C()`, the class behind
+    /// an alias.
+    pub(crate) deferred_uses: Vec<(LibraryId, SymbolId, u32)>,
     weak_constructor_targets: HashSet<FunctionElementId>,
     pub(crate) elided_const_initializers: HashSet<(UnitId, dartforge_frontend::ast::ExprId)>,
     pub(crate) weak_calls: HashMap<(UnitId, dartforge_frontend::ast::ExprId), FunctionElementId>,
@@ -1945,6 +1961,8 @@ impl<'a> Engine<'a> {
             edges: None,
             program_nodes: Default::default(),
             deferred_seen: Vec::new(),
+            in_deferred_access: None,
+            deferred_uses: Vec::new(),
             preserve_constant_conditions: false,
             weak_constructor_targets,
             weak_calls: weak.calls,
@@ -2106,7 +2124,18 @@ impl<'a> Engine<'a> {
         // always stay in the initial file (`units.rs`), so their edges never
         // lead anywhere, and they are most of the graph.
         let from = node(self.cause);
-        if !self.program_node(from) || !self.program_node(to) {
+        let class = crate::units::instance_of(to).map(|c| node(Cause::Class(c)));
+        if !self.program_node(class.unwrap_or(to)) {
+            return;
+        }
+        if let Some((library, prefix)) = self.in_deferred_access {
+            let used = (library, prefix, to);
+            if self.deferred_uses.last() != Some(&used) {
+                self.deferred_uses.push(used);
+            }
+            return;
+        }
+        if !self.program_node(from) {
             return;
         }
         if let Some(edges) = &mut self.edges
@@ -3067,7 +3096,7 @@ impl<'a> Engine<'a> {
     }
 
     fn raise_to_instantiated(&mut self, k: ClassId) {
-        self.edge(node(Cause::Class(k)));
+        self.edge(instance_node(k));
         let i = k.0 as usize;
         if self.classes[i] == ClassLevel::Instantiated {
             return;

@@ -5,14 +5,34 @@
 //! ([`Engine::edges`]): an edge for every use, from the item being processed to
 //! the element used. The initial file is the world without the deferred
 //! accesses ([`crate::Computation::split_deferred`]). Each deferred import
-//! reaches, from its entries (the elements of its accesses), what the initial
-//! file does not have; an element goes to the set of imports that reach it, as
+//! reaches, from its entries (the elements of its accesses and what those
+//! accesses use), what the initial file does not have; an element goes to the set of imports that reach it, as
 //! `dart2js`'s output units.
+//!
+//! The rule: the code of a unit finds everything it uses in the initial file,
+//! in its own unit or in one that every import of its set also loads. Three
+//! things make it more than a search from the entries:
+//!
+//! * The initial file may have the code of an element without the world of the
+//!   initial file having walked it: a member of an object that it makes and
+//!   only a part calls, or a branch that only the arguments of a part take.
+//!   What such code uses starts from **every** import, because any of them may
+//!   be the first to run it (`dart2js` leaves it in the main file).
+//! * The initial file may have a class that only a part makes (it uses a
+//!   static member of it). The class stays there, but what its members use is
+//!   reached from the parts that make it, as if the class were theirs.
+//! * A use that reaches a live element again is an edge, but what comes with
+//!   the element (its class, the superclasses, the members of a class) is
+//!   marked only once, by the first use. Those links are taken from the
+//!   program, not from the edges, and a dispatched member is never reached by
+//!   the name that called it: its object has it.
 
 use crate::{Cause, ClassLevel, Engine, World, WorldInput, node};
-use dartforge_elements::model::{ClassId, Element, FunctionElementId, LibraryId, VariableId};
+use dartforge_elements::model::{
+    ClassId, ClassKind, Element, FunctionElementId, FunctionKind, LibraryId, VariableId,
+};
 use dartforge_intern::SymbolId;
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// The unit of every element: 0 is the initial file, `k > 0` the set
 /// [`Units::sets`]`[k - 1]` of deferred imports (`library::prefix` keys).
@@ -42,6 +62,23 @@ impl Units {
     pub fn class(&self, c: ClassId) -> u32 {
         self.of_class.get(c.0 as usize).copied().unwrap_or(0)
     }
+    /// Whether the code of the unit `of` always finds the unit `other` loaded:
+    /// `other` is the initial file or the same unit, or every import that
+    /// loads `of` also loads it.
+    pub fn finds(&self, of: u32, other: u32) -> bool {
+        let set = |u: u32| self.sets.get((u as usize).wrapping_sub(1));
+        other == 0
+            || of == other
+            || match (set(of), set(other)) {
+                (Some(of), Some(other)) => of.iter().all(|k| other.binary_search(k).is_ok()),
+                _ => false,
+            }
+    }
+}
+
+/// The class of an [`crate::instance_node`].
+pub(crate) fn instance_of(n: u32) -> Option<ClassId> {
+    (n >> 30 == 0 && n > 0).then(|| ClassId(n - 1))
 }
 
 fn element_node(e: Element) -> Option<u32> {
@@ -61,6 +98,8 @@ pub struct Graph<'a> {
     edges: Vec<(u32, u32)>,
     classes: Vec<ClassLevel>,
     fn_live: Vec<bool>,
+    var_live: Vec<bool>,
+    deferred_uses: Vec<(LibraryId, SymbolId, u32)>,
     deferred_seen: Vec<(LibraryId, SymbolId, Element)>,
 }
 
@@ -71,6 +110,8 @@ impl<'a> Graph<'a> {
             edges: m.edges?,
             classes: m.classes,
             fn_live: m.fn_live,
+            var_live: m.var_live,
+            deferred_uses: m.deferred_uses,
             deferred_seen: m.deferred_seen,
         })
     }
@@ -83,6 +124,8 @@ impl<'a> Graph<'a> {
                 edges: Some(&self.edges),
                 classes: &self.classes,
                 fn_live: &self.fn_live,
+                var_live: &self.var_live,
+                deferred_uses: &self.deferred_uses,
                 deferred_seen: &self.deferred_seen,
             },
             initial,
@@ -96,6 +139,8 @@ pub(crate) struct View<'v, 'a> {
     pub edges: Option<&'v [(u32, u32)]>,
     pub classes: &'v [ClassLevel],
     pub fn_live: &'v [bool],
+    pub var_live: &'v [bool],
+    pub deferred_uses: &'v [(LibraryId, SymbolId, u32)],
     pub deferred_seen: &'v [(LibraryId, SymbolId, Element)],
 }
 
@@ -106,6 +151,8 @@ impl<'v, 'a> View<'v, 'a> {
             edges: m.edges.as_deref(),
             classes: &m.classes,
             fn_live: &m.fn_live,
+            var_live: &m.var_live,
+            deferred_uses: &m.deferred_uses,
             deferred_seen: &m.deferred_seen,
         }
     }
@@ -166,8 +213,10 @@ pub(crate) fn compute(m: View<'_, '_>, initial: &World) -> Units {
             }
         }
     }
-    // A node the initial file has, or that is not of the program (the SDK stays
-    // in the initial file), is never in a part.
+    // Whether the world of the initial file walked a node, so that what it uses
+    // is there too. The SDK stays in the initial file. A class counts when the
+    // initial file makes an object of it: what a class uses is what its members
+    // use. (`keep` says where the code of the class is.)
     let in_initial = |n: u32| -> bool {
         let id = n & ((1 << 30) - 1);
         match n >> 30 {
@@ -181,41 +230,108 @@ pub(crate) fn compute(m: View<'_, '_>, initial: &World) -> Units {
             }
             3 => {
                 let c = ClassId(id);
-                keep[c.0 as usize] || p.library(p.class(c).library).is_sdk
+                initial.class_level(c) == ClassLevel::Instantiated
+                    || p.library(p.class(c).library).is_sdk
             }
             _ => true,
         }
     };
-    // The adjacency of what may go to a part, and the members a class carries.
+    let constructor = |f: FunctionElementId| {
+        matches!(
+            p.function(f).kind,
+            FunctionKind::Constructor | FunctionKind::SyntheticConstructor
+        )
+    };
+    // Found through the object, not by name: it is there when the object is.
+    let dispatched = |f: FunctionElementId| {
+        let func = p.function(f);
+        !func.static_
+            && !constructor(f)
+            && (func.class).is_some_and(|c| p.class(c).kind != ClassKind::ExtensionType)
+    };
+    // The adjacency of what may go to a part, and what starts from every import.
     let mut next: HashMap<u32, Vec<u32>> = HashMap::default();
+    let mut from_every: Vec<u32> = Vec::new();
+    // The element a use needs, when the initial file does not have it, and whether
+    // it needs its object: a class that is only a type does not.
+    let needed = |to: u32| -> Option<(u32, bool)> {
+        let made = instance_of(to).map(|c| node(Cause::Class(c)));
+        let target = made.unwrap_or(to);
+        let found = in_initial(target)
+            || (target >> 30 == 1 && dispatched(FunctionElementId(target & ((1 << 30) - 1))));
+        (!found).then_some((target, made.is_some() || target >> 30 != 3))
+    };
     for &(from, to) in edges {
-        if !in_initial(from) && !in_initial(to) && from != to {
-            next.entry(from).or_default().push(to);
+        let Some((target, object)) = needed(to).filter(|(target, _)| *target != from) else {
+            continue;
+        };
+        if !in_initial(from) {
+            next.entry(from).or_default().push(target);
+        } else if object {
+            // The initial file names many classes only as types.
+            from_every.push(target);
         }
     }
+    // What comes with an element: the class of a static member, of a
+    // constructor, of a member of an extension type and of a static variable, the
+    // superclass and the mixins of a class, and the members of an object.
     for (i, f) in p.functions.iter().enumerate() {
-        if let Some(c) = f.class
-            && !f.static_
-            && m.fn_live.get(i).copied().unwrap_or(false)
+        let Some(c) = f.class else { continue };
+        let id = FunctionElementId(i as u32);
+        let (class, member) = (node(Cause::Class(c)), node(Cause::Function(id)));
+        if !m.fn_live.get(i).copied().unwrap_or(false) || in_initial(member) {
+            continue;
+        }
+        if in_initial(class) {
+            if dispatched(id) {
+                from_every.push(member);
+            }
+            continue;
+        }
+        if dispatched(id) {
+            next.entry(class).or_default().push(member);
+        } else {
+            next.entry(member).or_default().push(class);
+        }
+    }
+    for (i, v) in p.variables.iter().enumerate() {
+        let Some(c) = v.class else { continue };
+        let (class, member) = (
+            node(Cause::Class(c)),
+            node(Cause::Variable(VariableId(i as u32))),
+        );
+        if m.var_live.get(i).copied().unwrap_or(false) && !in_initial(member) && !in_initial(class)
         {
-            let (from, to) = (
-                node(Cause::Class(c)),
-                node(Cause::Function(FunctionElementId(i as u32))),
-            );
-            if !in_initial(from) && !in_initial(to) {
+            next.entry(member).or_default().push(class);
+        }
+    }
+    for (i, class) in p.classes.iter().enumerate() {
+        let from = node(Cause::Class(ClassId(i as u32)));
+        if m.classes.get(i).is_none_or(|l| *l == ClassLevel::Dead) || in_initial(from) {
+            continue;
+        }
+        for &s in class.supertype_class.iter().chain(&class.mixin_classes) {
+            let to = node(Cause::Class(s));
+            if !in_initial(to) {
                 next.entry(from).or_default().push(to);
             }
         }
     }
-    // The entries of each import: the accesses of the initial file's world
-    // and those met anywhere else.
+    // The entries of each import: the elements accessed through its prefix, in the
+    // initial file's world and anywhere else, and what those accesses use.
     let mut entries: std::collections::BTreeMap<String, Vec<u32>> = Default::default();
+    let import = |library: LibraryId, prefix: SymbolId| {
+        let uri = &p.library(library).uri;
+        format!("{uri}::{}", m.e.interner.resolve(prefix))
+    };
+    for &(library, prefix, to) in m.deferred_uses {
+        if let Some((target, true)) = needed(to) {
+            let key = import(library, prefix);
+            entries.entry(key).or_default().push(target);
+        }
+    }
     for (library, prefix, element) in initial.deferred_entries().iter().chain(m.deferred_seen) {
-        let key = format!(
-            "{}::{}",
-            p.library(*library).uri,
-            m.e.interner.resolve(*prefix)
-        );
+        let key = import(*library, *prefix);
         if let Some(n) = element_node(*element)
             && !in_initial(n)
         {
@@ -225,13 +341,28 @@ pub(crate) fn compute(m: View<'_, '_>, initial: &World) -> Units {
         }
     }
     units.imports = entries.keys().cloned().collect();
-    // The imports that reach each node, as a sorted list.
-    let mut reached: HashMap<u32, Vec<u32>> = HashMap::default();
-    for (k, starts) in entries.values().enumerate() {
-        let mut stack: Vec<u32> = starts.clone();
-        let mut seen: rustc_hash::FxHashSet<u32> = Default::default();
+    // Everything that `starts` reach and `seen` does not have yet.
+    let search = |starts: Vec<u32>, seen: &mut HashSet<u32>| {
+        let mut stack = starts;
         while let Some(n) = stack.pop() {
             if !seen.insert(n) {
+                continue;
+            }
+            if let Some(out) = next.get(&n) {
+                stack.extend(out.iter().copied().filter(|t| !seen.contains(t)));
+            }
+        }
+    };
+    let mut every: HashSet<u32> = HashSet::default();
+    search(from_every, &mut every);
+    // The imports that reach each node, as a sorted list. What starts from
+    // every import leads only to more of it, so no search goes through it.
+    let mut reached: HashMap<u32, Vec<u32>> = HashMap::default();
+    for (k, starts) in entries.values().enumerate() {
+        let mut seen = HashSet::default();
+        let mut stack: Vec<u32> = starts.clone();
+        while let Some(n) = stack.pop() {
+            if every.contains(&n) || !seen.insert(n) {
                 continue;
             }
             reached.entry(n).or_default().push(k as u32);
@@ -240,6 +371,56 @@ pub(crate) fn compute(m: View<'_, '_>, initial: &World) -> Units {
             }
         }
     }
+    // The code of these stays in the initial file: the classes it has, with
+    // their members.
+    let stays = |n: u32| {
+        let id = n & ((1 << 30) - 1);
+        match n >> 30 {
+            1 => {
+                let f = p.function(FunctionElementId(id));
+                !f.static_ && f.class.is_some_and(|c| keep[c.0 as usize])
+            }
+            3 => keep[id as usize],
+            _ => false,
+        }
+    };
+    // Live, without the initial file having it and without a known use (the SDK
+    // or the runtime caused it): it runs only after some import, any of them.
+    let mut unknown: Vec<u32> = Vec::new();
+    let mut note = |n: u32| {
+        if !in_initial(n) && !stays(n) && !every.contains(&n) && !reached.contains_key(&n) {
+            unknown.push(n);
+        }
+    };
+    for (i, f) in p.functions.iter().enumerate() {
+        let id = FunctionElementId(i as u32);
+        // The implicit accessors go with their variable, the members with
+        // their class.
+        if m.fn_live.get(i).copied().unwrap_or(false)
+            && f.kind != FunctionKind::ImplicitAccessor
+            && !dispatched(id)
+        {
+            note(node(Cause::Function(id)));
+        }
+    }
+    for (i, live) in m.var_live.iter().enumerate() {
+        if *live {
+            note(node(Cause::Variable(VariableId(i as u32))));
+        }
+    }
+    for (i, level) in m.classes.iter().enumerate() {
+        if *level != ClassLevel::Dead {
+            note(node(Cause::Class(ClassId(i as u32))));
+        }
+    }
+    search(unknown, &mut every);
+    let all: Vec<u32> = (0..units.imports.len() as u32).collect();
+    if !all.is_empty() {
+        for &n in &every {
+            reached.insert(n, all.clone());
+        }
+    }
+    reached.retain(|&n, _| !stays(n));
     let mut sets: Vec<Vec<u32>> = reached.values().cloned().collect();
     sets.sort();
     sets.dedup();

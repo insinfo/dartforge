@@ -328,6 +328,11 @@ fn regroup(text: &str, units: &dartforge_world::Units) -> Option<(String, Vec<u3
             _ => 0,
         }
     };
+    let add = |chunks: &mut std::collections::BTreeMap<u32, String>, u: u32, code: &str| {
+        push_with_classes(chunks.entry(u).or_default(), code, |c| {
+            units.finds(u, units.class(c))
+        });
+    };
     let mut current = vec![0u32];
     let mut from = 0;
     let mut search = 0;
@@ -339,7 +344,7 @@ fn regroup(text: &str, units: &dartforge_world::Units) -> Option<(String, Vec<u3
         }
         if from < i {
             for &u in &current {
-                chunks.entry(u).or_default().push_str(&text[from..i]);
+                add(&mut chunks, u, &text[from..i]);
             }
         }
         from = line_end;
@@ -360,7 +365,7 @@ fn regroup(text: &str, units: &dartforge_world::Units) -> Option<(String, Vec<u3
     }
     if from < text.len() {
         for &u in &current {
-            chunks.entry(u).or_default().push_str(&text[from..]);
+            add(&mut chunks, u, &text[from..]);
         }
     }
     let mut out = chunks.remove(&0).unwrap_or_default();
@@ -374,6 +379,35 @@ fn regroup(text: &str, units: &dartforge_world::Units) -> Option<(String, Vec<u3
         out.push_str(&chunk);
     }
     Some((out, used))
+}
+
+/// `code` after `out`, without the marks of its classes
+/// (`dartforge_emit_js::module::CLASS_MARK`). A class whose unit may not be
+/// loaded there (`found` is false) has no object until it is, so its test is
+/// false: `o instanceof C` becomes `o instanceof (C || $__dfp)`. That function of
+/// the loader ([`crate::parts::REGISTER`]) is never called with `new`, so no
+/// object passes. `dart2js` writes the same test without the class
+/// (`hasOnlyNonDeferredImportPathsToClass`, `js_backend/specialized_checks.dart`).
+fn push_with_classes(out: &mut String, code: &str, found: impl Fn(ClassId) -> bool) {
+    use dartforge_emit_js::module::{CLASS_MARK, CLASS_MARK_END};
+    let (start, end) = CLASS_MARK;
+    let mut rest = code;
+    while let Some((before, marked)) = rest.split_once(start) {
+        let Some((id, marked)) = marked.split_once(end) else {
+            break;
+        };
+        let Some((class, after)) = marked.split_once(CLASS_MARK_END) else {
+            break;
+        };
+        out.push_str(before);
+        if id.parse().is_ok_and(|id| found(ClassId(id))) {
+            out.push_str(class);
+        } else {
+            out.push_str(&format!("({class} || {})", crate::parts::REGISTER));
+        }
+        rest = after;
+    }
+    out.push_str(rest);
 }
 
 /// Groups the statements of each module by unit of the file in parts, from the
@@ -2616,5 +2650,39 @@ mod regroup_tests {
         assert_eq!(units_of_a_pair(2, 0, 0), ["S V", "2 GS"]);
         assert_eq!(units_of_a_pair(3, 3, 3), ["", "3 GS V"]);
         assert_eq!(units_of_a_pair(1, 3, 2), ["", "1 GS", "2 V", "3 GS"]);
+    }
+
+    /// The test of a class is the plain `instanceof` only where the class is
+    /// always loaded.
+    #[test]
+    fn a_test_of_a_class_does_not_need_its_part() {
+        // The units: 1 is of the import 0, 2 of the import 1, 3 of both.
+        let units = dartforge_world::Units {
+            sets: vec![vec![0], vec![1], vec![0, 1]],
+            of_function: vec![0, 1, 2, 3],
+            of_class: vec![0, 1, 3],
+            ..Default::default()
+        };
+        let test = |class: u32| {
+            let (start, end) = dartforge_emit_js::module::CLASS_MARK;
+            let close = dartforge_emit_js::module::CLASS_MARK_END;
+            format!("o instanceof {start}{class}{end}L.C{class}{close};\n")
+        };
+        let text: String = (0..4)
+            .map(|f| format!("//@dartforge:f{f}\n{}{}{}", test(0), test(1), test(2)))
+            .collect();
+        let (out, used) = regroup(&text, &units).expect("markers");
+        assert_eq!(used, [1, 2, 3]);
+        let plain = |class: u32| format!("o instanceof L.C{class};\n");
+        let held = |class: u32| format!("o instanceof (L.C{class} || $__dfp);\n");
+        assert_eq!(
+            out.split("//@dartforge:unit ").collect::<Vec<_>>(),
+            [
+                format!("{}{}{}", plain(0), held(1), held(2)),
+                format!("1\n{}{}{}", plain(0), plain(1), plain(2)),
+                format!("2\n{}{}{}", plain(0), held(1), plain(2)),
+                format!("3\n{}{}{}", plain(0), held(1), plain(2)),
+            ]
+        );
     }
 }

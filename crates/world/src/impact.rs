@@ -2227,15 +2227,24 @@ fn deferred_prefix(m: &Engine<'_>, ctx: &Context, x: ExprId) -> Option<SymbolId>
 }
 
 /// While [`Engine::edges`] is recorded: notes the element of a deferred access
-/// (`p.x`, `p.f(…)`, `new p.C(…)`), which is then traversed as usual.
-fn deferred_seen(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
+/// (`p.x`, `p.f(…)`, `new p.C(…)`), which is then traversed as usual. The
+/// importing library and the prefix, when `id` is one.
+fn deferred_seen(m: &mut Engine<'_>, ctx: &Context, id: ExprId) -> Option<(LibraryId, SymbolId)> {
     let p = m.e.program;
     let ast = &p.unit(ctx.unit).ast;
+    let member = |m: &Engine<'_>, x: ExprId| match &ast.expr(x).kind {
+        ExprKind::Property { target, name, .. } => deferred_prefix(m, ctx, *target)
+            .filter(|_| m.e.interner.resolve(name.sym) != "loadLibrary")
+            .map(|prefix| (prefix, name.sym)),
+        _ => None,
+    };
     let (prefix, name) = match &ast.expr(id).kind {
-        ExprKind::Property { target, name, .. } => match deferred_prefix(m, ctx, *target) {
-            Some(prefix) if m.e.interner.resolve(name.sym) != "loadLibrary" => (prefix, name.sym),
-            _ => return,
-        },
+        ExprKind::Property { .. } => member(m, id)?,
+        // The callee is walked next, and noted there.
+        ExprKind::Call { target, .. } => {
+            let (prefix, _) = member(m, unwrapped_callee(ast, *target))?;
+            return Some((ctx.library, prefix));
+        }
         ExprKind::InstanceCreation { ty, .. } => match &ast.ty(*ty).kind {
             TypeKind::Named { name, .. }
                 if name.len() == 2
@@ -2244,15 +2253,16 @@ fn deferred_seen(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
             {
                 (name[0].sym, name[1].sym)
             }
-            _ => return,
+            _ => return None,
         },
-        _ => return,
+        _ => return None,
     };
     if let Some(b) = p.lookup_prefixed(ctx.library, prefix, name) {
         for el in [b.getter, b.setter].into_iter().flatten() {
             m.deferred_seen.push((ctx.library, prefix, el));
         }
     }
+    Some((ctx.library, prefix))
 }
 
 /// With [`Engine::split_deferred`]: a read, call or creation through a deferred
@@ -2351,8 +2361,17 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
         return;
     }
     if m.edges.is_some() {
-        deferred_seen(m, ctx, id);
+        let access = deferred_seen(m, ctx, id);
+        let outer = std::mem::replace(&mut m.in_deferred_access, access);
+        uses(m, ctx, id);
+        m.in_deferred_access = outer;
+        return;
     }
+    uses(m, ctx, id);
+}
+
+/// What the expression `id` uses, the expressions inside it included.
+fn uses(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
     if let Some(receiver) = parity_getter(m, ctx, id) {
         expr(m, ctx, receiver);
         return;

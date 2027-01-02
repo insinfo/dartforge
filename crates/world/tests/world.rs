@@ -376,6 +376,166 @@ fn always_null_parameters() {
     assert!(r.is_empty(), "failures:\n{}", r.join("\n"));
 }
 
+/// The units of the file in parts: what the code of each element may use is in
+/// the initial file, in its unit or in one that every import of it also loads.
+/// The units of `functions` and `classes` in `corpus/js/<program>`, each with the
+/// prefixes of its imports, that are not the expected ones.
+fn wrong_units(program: &str, functions: &[(&str, &str)], classes: &[(&str, &str)]) -> Vec<String> {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus/js")
+        .join(program)
+        .join("main.dart");
+    let options = dartforge_world::Options {
+        include_sdk: true,
+        preserve_constant_conditions: false,
+        without_asserts: true,
+        without_records: false,
+        without_legacy: false,
+        without_dynamic_named: false,
+        without_function_targets: false,
+        without_generic_functions: false,
+        without_functions: false,
+    };
+    let (errors, _) = dartforge_emit_js::compile_with_options(
+        &file,
+        None,
+        None,
+        &Default::default(),
+        None,
+        dartforge_emit_js::SdkBodies::Inferred {
+            legacy_browsers: false,
+        },
+        |a| {
+            let e = WorldInput {
+                program: a.program,
+                interner: a.interner,
+                table: a.table,
+                outline: a.outline,
+                bodies: a.bodies,
+            };
+            let mut roots = Roots::default();
+            let main = a.interner.lookup("main").unwrap();
+            let entry = a.program.library(a.program.entry.expect("entry library"));
+            let Some(Element::Function(f)) = entry.declared.get(&main).and_then(|b| b.getter)
+            else {
+                panic!("main")
+            };
+            roots.functions.push(f);
+            let mut whole = dartforge_world::Computation::new(e, options);
+            whole.record_edges();
+            whole.seed(&roots);
+            let world = whole.world();
+            let mut initial = dartforge_world::Computation::with_basis(e, whole.basis(), options);
+            initial.split_deferred();
+            initial.seed(&roots);
+            let units = whole.units(&initial.world());
+            let c = Case {
+                p: a.program,
+                i: a.interner,
+                m: &world,
+            };
+            let prefixes = |u: u32| -> String {
+                if u == 0 {
+                    return "initial".into();
+                }
+                let set = units.sets[u as usize - 1].iter();
+                set.map(|&k| units.imports[k as usize].rsplit("::").next().unwrap())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let mut errors: Vec<String> = Vec::new();
+            let mut check = |name: &str, unit: u32, expected: &str| {
+                let got = prefixes(unit);
+                if got != expected {
+                    errors.push(format!("{name}: {got}, expected {expected}"));
+                }
+            };
+            for (name, expected) in functions {
+                check(name, units.function(c.function(name)), expected);
+            }
+            for (name, expected) in classes {
+                check(name, units.class(c.class(name)), expected);
+            }
+            Ok(errors)
+        },
+    )
+    .expect("compilation");
+    errors
+}
+
+#[test]
+#[ignore = "compiles against the SDK (bodies inferred); run with --ignored"]
+fn units_of_deferred_imports() {
+    let every = "nested a b c";
+    let wrong = wrong_units(
+        "1227_parts_that_need_code_of_each_other",
+        &[
+            // In the initial file, by what it runs.
+            ("isKind", "initial"),
+            // Of a branch that only the arguments of a part take.
+            ("helper", every),
+            ("other", every),
+            ("ofAlias", every),
+            ("ofAliasField", every),
+            // Of a member of an object of the initial file.
+            ("ofGo", every),
+            ("ofSub", every),
+            ("ofMixedIn", every),
+            ("ofDynamic", every),
+            ("ofOptional", every),
+            // Of a class that the initial file has and only parts make.
+            ("ofSuperclass", "a b"),
+            // Of a class that only parts use.
+            ("ofChainMixin", "a b"),
+            ("ofInner", "nested"),
+        ],
+        &[
+            ("Plain", "initial"),
+            ("Thing", "initial"),
+            ("Chain", "a b"),
+            // With `Chain`, which the import that only reads a static of it
+            // also loads.
+            ("Up", "a b"),
+            ("Chained", "a b"),
+            ("Inner", "nested"),
+            ("Kind", "a b"),
+        ],
+    );
+    assert!(wrong.is_empty(), "failures:\n{}", wrong.join("\n"));
+}
+
+/// An access through a deferred prefix takes with its import all that it uses.
+#[test]
+#[ignore = "compiles against the SDK (bodies inferred); run with --ignored"]
+fn units_of_deferred_accesses() {
+    let every = "n a b c x";
+    let wrong = wrong_units(
+        "1261_objects_made_through_a_deferred_prefix",
+        &[
+            // Of a constructor that a part calls through its own prefix.
+            ("ofNested", "n b"),
+            // Through a prefix of the initial file.
+            ("ofDirect", "b x"),
+            ("ofAliased", "b x"),
+            ("ofFactory", "b x"),
+            ("ofTorn", "b x"),
+            ("ofField", "b x"),
+            ("ofWritten", "b x"),
+            // Of a member of an extension type that only a part reaches.
+            ("repeated", every),
+            ("run", "initial"),
+        ],
+        &[
+            ("Nested", "n b"),
+            ("Direct", "b x"),
+            ("Aliased", "b x"),
+            ("Made", "b x"),
+            ("Meters", every),
+        ],
+    );
+    assert!(wrong.is_empty(), "failures:\n{}", wrong.join("\n"));
+}
+
 /// `library|Class` → the supertypes the runtime's rules give it, in the same
 /// form. The DDC writes them into `dart_sdk.js` as
 /// `addRules(dart.typeUniverse, JSON.parse('{"core|int":{"core|num":[],…},…}'))`,

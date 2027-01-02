@@ -181,12 +181,19 @@ pub const LOADER: &str = r#"(function () {
       if (failed !== null) return fail(failed);
       for (var i = 0; i < parts.length; i++) {
         var n = parts[i];
-        if (ran[n]) continue;
+        if (ran[n] === true) continue;
+        if (ran[n]) return fail(ran[n]);
         ran[n] = true;
-        var g = s.$__dfG, e = envs[n] || {}, b = bodies[n](g ? g() : {});
-        for (var j = 0; j < b.length; j++) {
-          var f = b[j];
-          f(e[j] ? e[j]() : {});
+        try {
+          var g = s.$__dfG, e = envs[n] || {}, b = bodies[n](g ? g() : {});
+          for (var j = 0; j < b.length; j++) {
+            var f = b[j];
+            f(e[j] ? e[j]() : {});
+          }
+        } catch (e) {
+          // Not run again: half of it may be there.
+          ran[n] = "Running part " + n + " failed: " + (e && e.message || e);
+          return fail(ran[n]);
         }
       }
       ok();

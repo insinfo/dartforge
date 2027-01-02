@@ -1630,12 +1630,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 .is_none_or(|v| v != "0")
         {
             self.m.note_class(*class);
+            let mut reference = self.class_ref(*class);
+            if crate::module::unit_markers(self.ctx) {
+                reference = crate::module::marked_class(*class, &reference);
+            }
             return Js::new(
-                format!(
-                    "{} instanceof {}",
-                    value.at(crate::js::P_REL + 1),
-                    self.class_ref(*class)
-                ),
+                format!("{} instanceof {reference}", value.at(crate::js::P_REL + 1)),
                 crate::js::P_REL,
             );
         }
