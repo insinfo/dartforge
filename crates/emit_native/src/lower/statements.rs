@@ -2076,7 +2076,9 @@ void main() {
                 );
             }
             let te = crate::erasure::compute(&program, &outline, &mut table);
-            let mut ctx = Context::new(&program, &interner, &table, &core, &outline, &bodies);
+            // The typed lists that the program makes come from the libraries in source.
+            let mut ctx = Context::new(&program, &interner, &table, &core, &outline, &bodies)
+                .with_source_sdk();
             ctx.te = te;
             let m = crate::lower::lower_program(&ctx);
             assert!(m.errors.is_empty(), "{:?}", m.errors);
