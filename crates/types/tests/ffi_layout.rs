@@ -328,3 +328,28 @@ fn an_accessor_of_data_is_not_in_an_instance() {
     ];
     assert_eq!(errors.collect::<Vec<_>>(), expected);
 }
+
+#[test]
+fn an_object_goes_to_the_native_function_as_a_handle() {
+    let source = "import 'dart:ffi';
+        class A {
+          @Native<Int32 Function(Handle)>(symbol: 'a') external int one();
+          @Native<Int32 Function(Int32)>(symbol: 'a') external int two();
+          @Native<Int32 Function()>(symbol: 'a') external int get three;
+          @Native<Int32 Function()>(symbol: 'a') external static int four();
+        }
+        enum E { a; @Native<Int32 Function(Int32)>(symbol: 'a') external int five(); }
+        extension on int { @Native<Int32 Function(Int32)>(symbol: 'a') external int six(); }
+        extension type T(int v) implements int {
+          @Native<Int32 Function(Int32)>(symbol: 'a') external int seven();
+        }
+        void main() {}";
+    let Some((found, _)) = layout_of(source) else {
+        return;
+    };
+    let errors = found
+        .errors
+        .iter()
+        .map(|(_, at, _)| &source[at.start..at.end]);
+    assert_eq!(errors.collect::<Vec<_>>(), ["two", "three", "five"]);
+}

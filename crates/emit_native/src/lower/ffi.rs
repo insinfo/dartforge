@@ -1720,9 +1720,12 @@ fn function_metadata<'p>(
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
     /// The body of an `external` with `@Native` (`None`: it does not have the annotation).
+    /// `this` is the first argument of the native function of an instance method
+    /// (`_transformInstanceMethod` of the VM's FFI transformer) or of an extension.
     pub fn call_annotated_native(
         &mut self,
         fid: usize,
+        this: Option<&Operand>,
         args: &[Operand],
         span: dartforge_diagnostics::Span,
     ) -> Option<Operand> {
@@ -1749,6 +1752,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         };
         let symbol = native_symbol(self.ctx, native, name);
         let target = self.symbol_address(&symbol);
+        let with_this: Vec<Operand>;
+        let args = match this {
+            Some(this) => {
+                with_this = std::iter::once(this).chain(args).cloned().collect();
+                &with_this[..]
+            }
+            None => args,
+        };
         if args.len() != signature.params.len() {
             return Some(self.unsupported(
                 "@Native with an arity different from the native signature",

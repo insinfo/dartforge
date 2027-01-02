@@ -866,7 +866,8 @@ impl<'a> V<'a> {
     }
 
     /// The annotations of the `external` function or accessor `f`. One that stands for
-    /// data is not in an instance and has the type of a field.
+    /// data is not in an instance and has the type of a field, and that of an instance
+    /// method of an object takes the object first.
     fn native_function_layout(
         &mut self,
         f: FunctionElementId,
@@ -881,11 +882,22 @@ impl<'a> V<'a> {
         let element = self.program.function(f);
         let member = element.class.is_some() || element.extension.is_some();
         let accessor = matches!(element.kind, FunctionKind::Getter | FunctionKind::Setter);
-        let of_function = matches!(
-            self.table_ref().get(native.native_type),
-            Type::Function { .. }
-        );
-        let refused = if of_function || !accessor {
+        let parameters = match self.table_ref().get(native.native_type) {
+            Type::Function { positional, .. } => Some(positional),
+            _ => None,
+        };
+        // The receiver of a class, a mixin or an enum is an object of the heap; that
+        // of an extension or of an extension type is an argument like the others.
+        let of_object = !element.static_
+            && (element.class)
+                .is_some_and(|c| self.program.class(c).kind != ClassKind::ExtensionType);
+        let refused = if let Some(parameters) = parameters {
+            let handle = (parameters.first()).is_some_and(|t| self.is_ffi_t(*t, "Handle"));
+            (of_object && !handle).then_some(
+                "The first parameter of the native function of an instance method must be a \
+                 'Handle'.",
+            )
+        } else if !accessor {
             None
         } else if member && !element.static_ {
             Some("Native fields must be static.")

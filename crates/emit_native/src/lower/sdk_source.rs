@@ -1264,20 +1264,19 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 _ => {}
             }
         }
-        if let Some(r) = self.inline_string(&member, native.as_deref(), this.as_ref(), args) {
-            return Some(r);
-        }
         // The hooks of each package of the unified space
-        // (docs/NATIVO-ESPACO-UNIFICADO.md §4.2, step 4): core lists
-        // (P3), typed lists and SIMD (P4), boxes, closures and records (P2).
-        if let Some(r) = self.inline_list(&member, native.as_deref(), this.as_ref(), args) {
-            return Some(r);
-        }
-        if let Some(r) = self.typed_inline(&member, native.as_deref(), this.as_ref(), args) {
-            return Some(r);
-        }
-        if let Some(r) = self.inline_box(&member, native.as_deref(), this.as_ref(), args) {
-            return Some(r);
+        // (docs/NATIVO-ESPACO-UNIFICADO.md §4.2, step 4): strings, core lists
+        // (P3), typed lists and SIMD (P4), boxes, closures and records (P2). They
+        // know a member by its name, which a class of the program can have too.
+        if self.ctx.program.library(f.library).is_sdk {
+            let (native, this) = (native.as_deref(), this.as_ref());
+            let inline = self.inline_string(&member, native, this, args);
+            let inline = inline.or_else(|| self.inline_list(&member, native, this, args));
+            let inline = inline.or_else(|| self.typed_inline(&member, native, this, args));
+            let inline = inline.or_else(|| self.inline_box(&member, native, this, args));
+            if inline.is_some() {
+                return inline;
+            }
         }
         let name_str = match native {
             Some(n) => {
@@ -1314,7 +1313,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 None => return Some(self.unsupported(&format!("VM intrinsic `{member}`"), span)),
             },
             None => {
-                if let Some(r) = self.call_annotated_native(fid, args, span) {
+                if let Some(r) = self.call_annotated_native(fid, this.as_ref(), args, span) {
                     return Some(r);
                 }
                 if let Some(r) = self.ffi_field_accessor(fid, this.as_ref(), args) {
