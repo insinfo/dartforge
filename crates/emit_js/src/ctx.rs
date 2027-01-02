@@ -196,7 +196,7 @@ impl FactsCache {
 /// What one emission computes once from the program and its filter, for all its
 /// contexts.
 #[derive(Default)]
-struct EmissionFacts {
+pub(crate) struct EmissionFacts {
     /// The short ids of the classes in SDK-mode recipes
     /// ([`crate::recipe_ids`]), computed on first use.
     recipe_ids: std::sync::OnceLock<Vec<String>>,
@@ -214,6 +214,8 @@ struct EmissionFacts {
     class_supers: std::sync::OnceLock<Vec<Box<[ClassId]>>>,
     /// [`Ctx::class_subs`], computed on first use.
     class_subs: std::sync::OnceLock<Vec<Vec<ClassId>>>,
+    /// [`Ctx::js_exports`], read on first use.
+    pub(crate) js_exports: std::sync::OnceLock<dartforge_types::js_export::Annotations>,
     /// [`Ctx::field_writes`], computed on first use.
     field_writes: std::sync::OnceLock<crate::field_writes::Writes>,
     /// [`Ctx::late_once`], computed on first use.
@@ -235,7 +237,7 @@ struct EmissionFacts {
 pub struct Ctx<'a> {
     facts: std::sync::Arc<Facts>,
     /// What depends on the filter too, shared by the contexts of one emission.
-    emission: std::sync::Arc<EmissionFacts>,
+    pub(crate) emission: std::sync::Arc<EmissionFacts>,
     compilation_constants:
         RefCell<HashMap<(UnitId, ast::ExprId), Option<dartforge_types::const_eval::value::Value>>>,
     /// [`Ctx::table`] with the types that [`Ctx::compilation_constant`] adds, copied on

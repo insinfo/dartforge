@@ -256,6 +256,7 @@ impl Writes {
                 resolved,
                 wrapper,
                 arguments,
+                || ctx.js_exports(),
                 false,
             ) else {
                 continue;

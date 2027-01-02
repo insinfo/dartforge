@@ -865,6 +865,16 @@ pub fn annotation_element(
     if is_shadowed(a, interner, pos, first.sym) {
         return None;
     }
+    written_element(program, u, m)
+}
+
+/// [`annotation_element`] without asking whether a local or a member hides the name.
+pub(crate) fn written_element(
+    program: &Program,
+    u: UnitId,
+    m: &ast::Annotation,
+) -> Option<Element> {
+    let first = m.name.first()?;
     let in_scope = program.lookup_in_unit(u, first.sym).and_then(|b| b.getter);
     match &m.name[..] {
         [_] => in_scope,
@@ -876,6 +886,71 @@ pub fn annotation_element(
                 .and_then(|b| b.getter),
         },
         [] => None,
+    }
+}
+
+/// The variable whose value is the annotation `m`, written in unit `u` on a
+/// declaration of the library or, with `class`, on a member of that class:
+/// `@x`, `@p.x`, `@C.x`, `@p.C.x` and the static `@x` of the class itself, where `C` may
+/// also be an extension or a `typedef` of a class. `None` when `m` calls a constructor or
+/// its name is not one of a variable.
+pub fn annotated_constant(
+    program: &Program,
+    outline: &crate::OutlineTypes,
+    table: &crate::TypeTable,
+    u: UnitId,
+    class: Option<dartforge_elements::model::ClassId>,
+    m: &ast::Annotation,
+) -> Option<dartforge_elements::model::VariableId> {
+    if m.arguments.is_some() {
+        return None;
+    }
+    let variable = |e: Element| match e {
+        Element::Variable(v) => Some(v),
+        Element::Function(f) => program.function(f).variable,
+        _ => None,
+    };
+    let of_class = |c: dartforge_elements::model::ClassId, name: SymbolId| {
+        let f = *program.class(c).static_members.get(&name)?;
+        program.function(f).variable
+    };
+    // The static `name` of a class, an extension or the class that a `typedef` names.
+    let static_of = |of: Element, name: SymbolId| match of {
+        Element::Class(c) => of_class(c, name),
+        Element::Extension(e) => {
+            let f = *program.extensions[e.0 as usize].static_members.get(&name)?;
+            program.function(f).variable
+        }
+        Element::Typedef(t) => match table.get(outline.typedefs[t.0 as usize].target_type) {
+            crate::Type::Interface { class, .. } => of_class(*class, name),
+            _ => None,
+        },
+        _ => None,
+    };
+    let in_unit = |name: SymbolId| program.lookup_in_unit(u, name).and_then(|b| b.getter);
+    let prefixed = |prefix: SymbolId, name: SymbolId| {
+        program
+            .lookup_prefixed_in_unit(u, prefix, name)
+            .and_then(|b| b.getter)
+    };
+    // The members of the class come before the names of the library.
+    let member = |name: SymbolId| {
+        class.is_some_and(|c| {
+            let c = program.class(c);
+            c.static_members.contains_key(&name) || c.instance_members.contains_key(&name)
+        })
+    };
+    match &m.name[..] {
+        [x] => match class {
+            Some(c) if member(x.sym) => of_class(c, x.sym),
+            _ => variable(in_unit(x.sym)?),
+        },
+        [first, x] if !member(first.sym) => match in_unit(first.sym) {
+            Some(e) if !matches!(e, Element::Prefix(..)) => static_of(e, x.sym),
+            _ => variable(prefixed(first.sym, x.sym)?),
+        },
+        [p, c, x] if !member(p.sym) => static_of(prefixed(p.sym, c.sym)?, x.sym),
+        _ => None,
     }
 }
 

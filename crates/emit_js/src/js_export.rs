@@ -6,28 +6,28 @@ use crate::js::{self, Js, P_ASSIGN};
 use crate::ty::Ty;
 use dartforge_elements::model::{FunctionElementId, FunctionKind};
 use dartforge_frontend::ast;
-use dartforge_types::js_export::{Export, Member};
+use dartforge_types::js_export::{Annotations, Export};
 use rustc_hash::FxHashSet;
 
 impl Ctx<'_> {
-    /// The name of the exported `member` in JavaScript: the one of its annotation,
-    /// or the one it has in Dart.
-    fn export_name(&self, member: &Member) -> String {
-        member
-            .rename
-            .and_then(|(unit, expr)| self.constant_text(unit, expr))
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| self.name(self.program.function(member.id).name).to_string())
+    /// The `@JSExport` annotations of the program, read on first use.
+    pub(crate) fn js_exports(&self) -> &Annotations {
+        self.emission.js_exports.get_or_init(|| {
+            Annotations::read(
+                self.program,
+                self.interner,
+                self.table,
+                self.outline,
+                self.bodies,
+            )
+        })
     }
 
     /// The names that the members of the program have in JavaScript when an
     /// object of their class is exported. No text of the program shows who reads
     /// them: they are never renamed.
     pub fn export_names(&self) -> FxHashSet<String> {
-        dartforge_types::js_export::exportable(self.program, self.interner)
-            .iter()
-            .map(|member| self.export_name(member))
-            .collect()
+        self.js_exports().names(self.program, self.interner)
     }
 }
 
@@ -64,12 +64,11 @@ impl FnEmitter<'_, '_> {
         // A computed key also handles "__proto__" and non-identifier renames.
         let mut properties: Vec<(String, Vec<String>)> = Vec::new();
         for member in export.members {
-            let name = self.ctx.export_name(&member);
             let part = self.export_descriptor(&object, member.id);
-            if let Some((_, parts)) = properties.iter_mut().find(|(key, _)| *key == name) {
+            if let Some((_, parts)) = properties.iter_mut().find(|(key, _)| *key == member.name) {
                 parts.push(part);
             } else {
-                properties.push((name, vec![part]));
+                properties.push((member.name, vec![part]));
             }
         }
         let descriptors = properties

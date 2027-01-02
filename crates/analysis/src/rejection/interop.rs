@@ -13,10 +13,11 @@
 use super::Analyzed;
 use dartforge_diagnostics::{Diagnostic, Severity, Span};
 use dartforge_elements::model::{
-    ClassId, ClassKind, Element, ExtensionId, FunctionElementId, FunctionKind, FunctionRef,
-    LibraryId, Program, UnitId, UnitRole, VariableId, VariableRef,
+    ClassId, ClassKind, DeclRef, Element, ExtensionId, FunctionElementId, FunctionKind,
+    FunctionRef, LibraryId, Program, UnitId, UnitRole, VariableId, VariableRef,
 };
 use dartforge_frontend::ast::{self, DeclKind, ExprId, ExprKind, MemberKind, ParameterKind};
+use dartforge_types::annotations::annotated_constant;
 use dartforge_types::const_eval::evaluation::Engine;
 use dartforge_types::const_eval::value::{Field, InstanceState};
 use dartforge_types::resolved::{MemberRef, Resolved};
@@ -245,8 +246,8 @@ impl Checks<'_> {
         }
     }
 
-    /// Can `m` be one of the annotations, by what its name refers to? Only
-    /// those are evaluated.
+    /// Can the call `m` of a constructor be one of the annotations, by what its name
+    /// refers to? Only those are evaluated.
     fn may_mark(&self, unit: UnitId, m: &ast::Annotation) -> bool {
         let Some(first) = m.name.first() else {
             return false;
@@ -261,31 +262,63 @@ impl Checks<'_> {
         };
         match element {
             Some(Element::Class(c)) => self.annotation_kind(c) != 0,
-            Some(Element::Variable(v)) => {
-                let types = &self.outline.variables[v.0 as usize];
-                (types.inferred.or(types.declared_type)).is_none_or(|t| match self.table().get(t) {
-                    Type::Interface { class, .. } => self.annotation_kind(*class) != 0,
-                    _ => true,
-                })
-            }
             Some(Element::Typedef(_)) => true,
             _ => false,
         }
     }
 
-    fn marks(&mut self, unit: UnitId, metadata: &[ast::Annotation]) -> Marks {
+    /// The annotations that the value of the constant `v` may be: those of its type, for
+    /// a constant of a library, and `JSExport`, which counts by its value, also for a
+    /// static one and for one of the type `Object`. The emitters do not know the others
+    /// behind these. `override` of the SDK is of the type `Object`, and is none of them.
+    fn constant_kinds(&self, v: VariableId) -> u8 {
+        let variable = self.program.variable(v);
+        let kinds = match variable.node {
+            VariableRef::Field { .. } => EXPORT,
+            _ => u8::MAX,
+        };
+        let types = &self.outline.variables[v.0 as usize];
+        let Some(t) = types.inferred.or(types.declared_type) else {
+            return kinds;
+        };
+        let Type::Interface { class, .. } = self.table().get(t) else {
+            return kinds;
+        };
+        let c = self.program.class(*class);
+        let object = Some(c.library) == self.program.core && self.name(c.name) == "Object";
+        if object && !self.program.library(variable.library).is_sdk {
+            return EXPORT;
+        }
+        kinds & self.annotation_kind(*class)
+    }
+
+    /// What the annotations `metadata` say of a declaration of `unit`: a member of
+    /// `class`, or one of the library.
+    fn marks(
+        &mut self,
+        unit: UnitId,
+        class: Option<ClassId>,
+        metadata: &[ast::Annotation],
+    ) -> Marks {
         let mut out = Marks::default();
         for m in metadata {
-            if !self.may_mark(unit, m) {
-                continue;
-            }
-            let Some(value) = self.engine.evaluate_annotation(unit, m) else {
+            let (program, outline) = (self.program, self.outline);
+            let constant = annotated_constant(program, outline, self.table(), unit, class, m);
+            let kinds = constant.map_or(u8::MAX, |v| self.constant_kinds(v));
+            let value = match constant {
+                Some(v) if kinds != 0 => {
+                    (self.engine.variable_value(v)).and_then(|c| c.value().cloned())
+                }
+                None if self.may_mark(unit, m) => self.engine.evaluate_annotation(unit, m),
+                _ => None,
+            };
+            let Some(value) = value else {
                 continue;
             };
             let Type::Interface { class, .. } = self.table().get(value.ty) else {
                 continue;
             };
-            let kind = self.annotation_kind(*class);
+            let kind = self.annotation_kind(*class) & kinds;
             out.kinds |= kind;
             let InstanceState::Generic { fields, .. } = &value.state else {
                 continue;
@@ -313,7 +346,7 @@ impl Checks<'_> {
         };
         for d in &program.unit(unit).unit.directives {
             if matches!(d.kind, ast::DirectiveKind::Library { .. }) {
-                return self.marks(unit, &d.metadata);
+                return self.marks(unit, None, &d.metadata);
             }
         }
         Marks::default()
@@ -332,14 +365,14 @@ impl Checks<'_> {
                     DeclKind::Extension(x) => &x.members,
                     DeclKind::ExtensionType(x) => &x.members,
                     DeclKind::Function(f) => {
-                        let marks = self.marks(uid, &d.metadata);
+                        let marks = self.marks(uid, None, &d.metadata);
                         if marks.kinds != 0 {
                             self.functions.insert((uid, *f), marks);
                         }
                         continue;
                     }
                     DeclKind::Variables(_) => {
-                        let marks = self.marks(uid, &d.metadata);
+                        let marks = self.marks(uid, None, &d.metadata);
                         if marks.kinds != 0 {
                             self.variables.insert((uid, did), marks);
                         }
@@ -347,12 +380,24 @@ impl Checks<'_> {
                     }
                     DeclKind::Typedef(_) => continue,
                 };
+                let class = program.index().unit_classes[uid.0 as usize]
+                    .get(&did)
+                    .copied()
+                    .or_else(|| {
+                        // An `augment class` has the members of the class it is of.
+                        let here = DeclRef {
+                            unit: uid,
+                            decl: did,
+                        };
+                        let mut of = program.augmentations.iter();
+                        of.find(|(_, all)| all.contains(&here)).map(|(&c, _)| c)
+                    });
                 for &mid in members {
                     let m = unit.ast.member(mid);
                     if m.metadata.is_empty() {
                         continue;
                     }
-                    let marks = self.marks(uid, &m.metadata);
+                    let marks = self.marks(uid, class, &m.metadata);
                     if marks.kinds == 0 {
                         continue;
                     }
@@ -378,7 +423,11 @@ impl Checks<'_> {
         }
         let program = self.program;
         let marks = match program.class(c).decl {
-            Some(d) => self.marks(d.unit, &program.unit(d.unit).ast.decl(d.decl).metadata),
+            Some(d) => self.marks(
+                d.unit,
+                None,
+                &program.unit(d.unit).ast.decl(d.decl).metadata,
+            ),
             None => Marks::default(),
         };
         let marks = Rc::new(marks);
@@ -1564,7 +1613,7 @@ impl Checks<'_> {
         let ast = &program.unit(unit).ast;
         match (ast.decls.iter()).find(|d| matches!(d.kind, DeclKind::Function(f) if f == function))
         {
-            Some(d) => self.marks(unit, &d.metadata),
+            Some(d) => self.marks(unit, None, &d.metadata),
             None => marks,
         }
     }
