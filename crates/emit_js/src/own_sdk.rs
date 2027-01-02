@@ -1471,7 +1471,8 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
             continue;
         };
         let owner = imp.class;
-        if ctx.libs[ctx.lib_of_class(owner).0 as usize].is_sdk {
+        // `Object` has no parameter to check: `==` takes `null` before its call.
+        if Some(owner) == ctx.object {
             continue;
         }
         let imp_params = &ctx.outline.functions[imp_fid.0 as usize].parameters;
@@ -1480,7 +1481,7 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
         // combined signature of the direct supertypes' members (the one that
         // is a subtype of all the others).
         let own = ctx.declared_for(c, sym, library).map(|g| ctx.fn_ty(g));
-        let signature = match own {
+        let signature = || match own {
             Some(t) => t,
             None => {
                 let sigs: Vec<Ty> = ctx.class_supers[c.0 as usize]
@@ -1566,6 +1567,7 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
             checks.push(StubCheck { param, ty, tested });
         }
         if !checks.is_empty() {
+            let signature = signature();
             out.push(CovarianceStub {
                 name,
                 library,
