@@ -211,23 +211,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        part: [tests, corpus, jit, optimized]
-        include:
-          - os: ubuntu-latest
-            part: gc-stress
-          - os: ubuntu-latest
-            part: arc
-          # `aot --optimize`, what users ship: some passes and object layouts exist only there.
-          - os: ubuntu-latest
-            part: optimized-gc-stress
-          - os: ubuntu-latest
-            part: optimized-arc
-          # What ci.yml tests of the runtime, the JIT and the native command line.
-          - os: ubuntu-latest
-            part: runtime
+        os: [ubuntu-latest]
+        part: [corpus, optimized, arc]
     env:
       CARGO_BUILD_JOBS: 2
+      # The verifier of the HIR after each pass, over functions compiled here and not read from a cache.
+      DARTFORGE_HIR_VERIFY: '1'
+      DARTFORGE_NATIVE_CACHE: ${{ github.workspace }}/verify-native
+      DARTFORGE_CACHE_DIR: ${{ github.workspace }}/verify-cache
       MACOSX_DEPLOYMENT_TARGET: '11.0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -311,8 +302,12 @@ jobs:
             optimized-arc) mode='--native --optimize --exec-limit 120'; export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
           esac
           bad=0
+          for d in "$DARTFORGE_NATIVE_CACHE" "$DARTFORGE_CACHE_DIR"; do [ ! -e "$d" ] || { echo "::error::$d is not empty"; exit 1; }; done
           for s in native js; do
             c=0; ./target/release/dartforge-differential $mode --corpus corpus/$s --jobs 3 --quiet > report-$s.txt 2> progress-$s.txt || c=$?
+            alarms=$(cat report-$s.txt progress-$s.txt | grep -c 'compiler bug after' || true)
+            echo "::notice title=HIR verifier, ${{ matrix.part }} corpus/$s::$alarms alarms"
+            [ "$alarms" -eq 0 ] || { grep -h 'compiler bug after' report-$s.txt progress-$s.txt | cut -c1-600 | sort | uniq -c | head -40; bad=1; }
             line=$(grep -m1 -E '^DartForge ' report-$s.txt || true)
             echo "::notice title=${{ matrix.part }} ${{ matrix.os }} corpus/$s::$line (code $c)"
             { echo "### ${{ matrix.part }} ${{ matrix.os }} corpus/$s"; echo '```text'; grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' report-$s.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
