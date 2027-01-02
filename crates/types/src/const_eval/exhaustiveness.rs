@@ -1073,12 +1073,12 @@ impl<'m, 'a> Exhaustiveness<'m, 'a> {
                 continue;
             }
             let mut sup = k.supertype_class;
-            // The synthetic chain of `extends B with M` leads to the written superclass.
+            // The synthetic chain of `extends B with M` leads to the written superclass,
+            // at most one step per class: a circular chain is an error reported apart.
             let mut mixins: Vec<ClassId> = k.mixin_classes.clone();
-            let mut guard = 0;
-            while let Some(sc) = sup {
-                guard += 1;
-                if program.class(sc).decl.is_some() || guard > 50 {
+            for _ in 0..=program.classes.len() {
+                let Some(sc) = sup else { break };
+                if program.class(sc).decl.is_some() {
                     break;
                 }
                 mixins.extend(program.class(sc).mixin_classes.iter().copied());

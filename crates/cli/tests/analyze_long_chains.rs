@@ -2,8 +2,8 @@
 //! `void` and bounds of type parameters, each longer than the fixed depth it
 //! used to have. `analyze` reports what `dart analyze` 3.6.2 and 3.14.5 report
 //! on the same programs: nothing, except the nullable iterator of the chain
-//! bounded by `dynamic` and the `switch` without `case false`, which both
-//! report.
+//! bounded by `dynamic`, the `switch` without `case false` and the invalid
+//! programs at the end, which both report.
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -350,6 +350,38 @@ fn long_chains_in_valid_programs_give_no_false_error() {
             )],
             3,
             vec!["non_exhaustive_switch_statement"],
+        ),
+        // A mixin with a field under 70 named applications: the constructor
+        // that they forward is not `const`.
+        (
+            "const through 70 named applications over a mixin with a field",
+            vec![(
+                "main.dart",
+                format!(
+                    "class B {{ const B(); }}\nmixin MF {{ int x = 0; }}\nclass A0 = B with MF;\n{}const c = A70();\nvoid main() {{}}\n",
+                    applications(70)
+                ),
+            )],
+            3,
+            vec![
+                "const_initialized_with_non_constant_value",
+                "const_with_non_const",
+            ],
+        ),
+        // A subclass of a sealed class through 60 mixins is one of its
+        // direct subtypes: a `switch` without it is not exhaustive.
+        (
+            "switch over a sealed class with a subclass through 60 mixins",
+            vec![(
+                "main.dart",
+                format!(
+                    "sealed class S {{}}\nclass A extends S {{}}\n{}class D extends S with {} {{}}\nint f(S s) => switch (s) {{ A() => 1 }};\nvoid main() {{}}\n",
+                    (1..=60).map(|i| format!("mixin M{i} {{}}\n")).collect::<String>(),
+                    (1..=60).map(|i| format!("M{i}")).collect::<Vec<_>>().join(", ")
+                ),
+            )],
+            3,
+            vec!["non_exhaustive_switch_expression"],
         ),
     ];
     for (name, files, exit, want) in cases {

@@ -6610,9 +6610,9 @@ fn field_forbids_const(program: &Program, table: &TypeTable, m: ClassId) -> bool
 /// `const`: no mixin up to the class that declares it has a field.
 pub(crate) fn forwards_const(program: &Program, table: &TypeTable, class: ClassId) -> bool {
     let mut current = Some(class);
-    // As many steps as `Program::constructors_class`: a class that is its own superclass
-    // is an error that leaves the chain circular.
-    for _ in 0..64 {
+    // At most one step per class, as `Program::constructors_class`: a class that is
+    // its own superclass is an error that leaves the chain circular.
+    for _ in 0..=program.classes.len() {
         let Some(k) = current.map(|c| program.class(c)) else {
             break;
         };
