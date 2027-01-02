@@ -350,22 +350,33 @@ impl MadeOver {
     /// What the interfaces of the classes `over` add to `fid`, which class `c` or one below
     /// it in `over` inherits. Where the interface of one of them, which has those of the next
     /// ones too, gives the method more parameters, the front end makes none: the inherited
-    /// one cannot take them.
+    /// one cannot take them. Where `over` is what `c` extends, a class under the mixin that
+    /// declares `fid` may have an implementation too, and the application has its reasons.
     pub fn find(ctx: &Context, c: ClassId, over: &[ClassId], fid: usize) -> Self {
         let signature = &ctx.outline.functions[fid];
         let id = |f: usize| FunctionElementId(f as u32);
         let more = |g: usize| ctx.outline.takes_more_than(id(g), id(fid));
         let passes_on =
             |from: usize| !(over[from..].iter()).any(|&c| any_overridden(ctx, c, fid, more));
+        let library = ctx.program.functions[fid].library;
+        let key = member_key(ctx, fid);
+        let implemented: Vec<usize> = (over.iter().filter(|&&o| o != c))
+            .filter_map(|&o| ctx.declared_for(o, key?, library))
+            .map(|g| g.0 as usize)
+            .filter(|&g| g != fid && !ctx.program.functions[g].abstract_)
+            .collect();
         let reasons = [Covariance::Written, Covariance::ByClass];
         let parameters: Vec<(usize, Covariance)> = (0..signature.parameters.len())
             .flat_map(|i| reasons.map(|how| (i, how)))
             .filter(|&(i, how)| !covariant_for(ctx, fid, i, how))
             .filter(|&(i, how)| {
                 let there = |ctx: &Context, g, j| covariant_as(ctx, g, j, how);
+                let below =
+                    |&g: &usize| corresponding(ctx, fid, i, g).is_some_and(|j| there(ctx, g, j));
                 !of_extension_type(ctx, fid)
-                    && (over.iter().enumerate())
-                        .any(|(k, &c)| overridden_with(ctx, c, fid, i, there) && passes_on(k))
+                    && (implemented.iter().any(below)
+                        || (over.iter().enumerate())
+                            .any(|(k, &c)| overridden_with(ctx, c, fid, i, there) && passes_on(k)))
             })
             .collect();
         let bounds: Vec<usize> = (0..signature.type_params.len())
@@ -373,8 +384,9 @@ impl MadeOver {
             .filter(|&i| {
                 let there = |g: usize| bound_mentions_class(ctx, g, i);
                 !of_extension_type(ctx, fid)
-                    && (over.iter().enumerate())
-                        .any(|(k, &c)| any_overridden(ctx, c, fid, there) && passes_on(k))
+                    && (implemented.iter().any(|&g| there(g))
+                        || (over.iter().enumerate())
+                            .any(|(k, &c)| any_overridden(ctx, c, fid, there) && passes_on(k)))
             })
             .collect();
         let copied = copied_from_mixin(ctx, c, fid, &parameters, &bounds);
