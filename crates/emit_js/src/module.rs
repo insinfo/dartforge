@@ -1794,10 +1794,12 @@ fn nsm_forwarder(
         Ty::Fn { ret, .. } => *ret,
         _ => Ty::Dynamic,
     };
-    let cast = if matches!(ret, Ty::Dynamic | Ty::Void) || !seen.checks.downcasts {
+    let cast = if matches!(ret, Ty::Dynamic | Ty::Void) {
         String::new()
-    } else {
+    } else if seen.checks.downcasts {
         format!("{}[_as]", seen.rti(&ret))
+    } else {
+        unchecked_result(ctx, &ret)
     };
     format!(
         "({}) {{
@@ -1806,6 +1808,12 @@ fn nsm_forwarder(
         params_js.join(", "),
         positionals.join(", ")
     )
+}
+
+/// What a forwarder of `noSuchMethod` calls with its result, a `ret` that the level does
+/// not check: nothing, or the function that finds its class ([`Ctx::adoption`]).
+fn unchecked_result(ctx: &Ctx, ret: &Ty) -> String {
+    (ctx.adoption(ret)).map_or_else(String::new, |function| format!("dart.{function}"))
 }
 
 /// Closes the body: declares the temps.
@@ -3164,10 +3172,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 crate::ctx::MemberKind::Getter(fid) => {
                     let ret = forwarded_member_type(ctx, c, crate::ctx::MemberKind::Getter(fid));
                     let checked = forwarder_checks(ctx, c, fid).downcasts;
-                    let cast = if matches!(ret, Ty::Dynamic | Ty::Void) || !checked {
+                    let cast = if matches!(ret, Ty::Dynamic | Ty::Void) {
                         String::new()
-                    } else {
+                    } else if checked {
                         format!("{}[_as]", se.rti(&ret))
+                    } else {
+                        unchecked_result(ctx, &ret)
                     };
                     cw.line(&format!("get {}() {{ return {cast}(dart.noSuchMethod(this, new core._Invocation.getter({sym}))); }}", sig_key(&name, &se, c)));
                     getter_sigs.push((name.clone(), ret));

@@ -337,8 +337,8 @@ void main() {
 
 /// A list of another window works as in dart2js whatever way it becomes a `List`:
 /// an implicit conversion, an argument of a dynamic call, a function that
-/// JavaScript calls, `toDart`. At `-O3` and `-O4`, which do not check these, it does
-/// not yet (JS353).
+/// JavaScript calls, `toDart`. `-O3` and `-O4` do not check these, and only look for
+/// its class (JS353).
 #[test]
 #[ignore = "requires Dart 3.6.2 and Node on PATH"]
 fn a_list_of_another_window_is_a_list_however_it_comes() {
@@ -356,8 +356,8 @@ fn a_list_of_another_window_is_a_list_however_it_comes() {
         .unwrap();
     successful(output, "dart2js");
     let expected = node(&prelude, &reference, "dart2js");
-    assert_eq!(expected.lines().count(), 24, "{expected}");
-    for level in ["-O1", "-O2"] {
+    assert_eq!(expected.lines().count(), 45, "{expected}");
+    for level in ["-O1", "-O2", "-O3", "-O4"] {
         for ssa in ["0", "1"] {
             let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
             compile(&source, &artifact, level, ssa);
@@ -366,6 +366,25 @@ fn a_list_of_another_window_is_a_list_however_it_comes() {
                 expected,
                 "{level} ssa={ssa}"
             );
+        }
+    }
+}
+
+/// A type parameter whose bound has it inside a record: what its conversion needs is
+/// found, and the compiler ends. dart2js 3.6.2 does not compile this program.
+#[test]
+#[ignore = "requires Node on PATH"]
+fn a_bound_with_its_own_type_parameter_ends() {
+    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
+    let source = programs.join("bound_of_itself.dart");
+    let prelude = programs.join("foreign_lists.cjs");
+    let directory = Scratch::new("JS353-bound");
+    for level in ["-O1", "-O3", "-O4"] {
+        for ssa in ["0", "1"] {
+            let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
+            compile(&source, &artifact, level, ssa);
+            let answer = node(&prelude, &artifact, level);
+            assert_eq!(answer, "null\n2\nnull\n", "{level} ssa={ssa}");
         }
     }
 }

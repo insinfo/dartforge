@@ -527,7 +527,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let name = self.name(self.ctx.program.variable(v).name).to_string();
                 return self.external_ext_type_read(recv, owner, &subst, &name);
             }
-            MemberRef::Variable(_) => return (recv.clone(), self.representation(owner, &subst)),
+            MemberRef::Variable(_) => {
+                let ty = self.representation(owner, &subst);
+                // A value of any other extension type already is a `ty` here.
+                let value = match self.ctx.interop_ext_types.contains(&owner) {
+                    true => self.trusted(recv, &ty),
+                    false => recv.clone(),
+                };
+                return (value, ty);
+            }
             MemberRef::Function(f) => f,
         };
         let mut f = self.ctx.program.function(fid);

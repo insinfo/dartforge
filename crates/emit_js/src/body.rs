@@ -790,7 +790,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// this use is `inst`: cast to the declared type (instantiated) for a
     /// member of `dart:js_interop`'s kind ([`Ctx::js_checked_result_at`]),
     /// `dart.jsInteropNullCheck(e)` when another interop member is
-    /// non-nullable.
+    /// non-nullable. One that is not checked gets its class ([`Self::trusted`]).
     pub fn js_null_check(&self, js: Js, mk: &MemberKind, inst: &Ty) -> Js {
         if self.checks.downcasts
             && !self.in_const
@@ -798,10 +798,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             return self.as_cast(&js, &ty);
         }
-        if self.ctx.js_null_checkable(mk) {
-            return Js::prim(format!("dart.jsInteropNullCheck({})", js.code));
-        }
-        js
+        let js = if self.ctx.js_null_checkable(mk) {
+            Js::prim(format!("dart.jsInteropNullCheck({})", js.code))
+        } else {
+            js
+        };
+        self.trusted(&js, inst)
     }
 
     /// JS assignment target for a non-local name (field via `this`, top level).
@@ -1718,6 +1720,37 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             );
         }
         Js::prim(format!("{}[_is]({})", self.rti(t), value.code))
+    }
+
+    /// The value of an implicit conversion to `t`: checked, or [`Self::trusted`]
+    /// where the level, or a pragma of the member, does not check it.
+    pub fn implicit_cast(&self, value: &Js, t: &Ty) -> Js {
+        if self.checks.downcasts {
+            self.as_cast(value, t)
+        } else {
+            self.trusted(value, t)
+        }
+    }
+
+    /// `value`, which becomes a `t` without a check: only its class is found, where
+    /// the uses of a `t` do not look for it ([`Ctx::adoption`]).
+    pub fn trusted(&self, value: &Js, t: &Ty) -> Js {
+        match self.ctx.adoption(t) {
+            Some(function) if !self.in_const => {
+                Js::prim(format!("dart.{function}({})", value.at(P_ASSIGN)))
+            }
+            _ => value.clone(),
+        }
+    }
+
+    /// [`Self::trusted`] for a cast that is written, of a value of type `from`:
+    /// one that already has a type of Dart got its class when it got that type.
+    pub fn trusted_from(&self, value: &Js, from: &Ty, t: &Ty) -> Js {
+        if self.ctx.may_be_unadopted(from) {
+            self.trusted(value, t)
+        } else {
+            value.clone()
+        }
     }
 
     pub fn as_cast(&self, value: &Js, t: &Ty) -> Js {

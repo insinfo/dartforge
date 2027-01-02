@@ -64,6 +64,8 @@ pub trait Host: World {
     fn trusts_casts(&self) -> bool;
     /// `dart2js:as:trust`.
     fn trusts_explicit_casts(&self) -> bool;
+    /// A value that becomes a `t` without a check still has to get its class.
+    fn adopts(&self, t: TypeId) -> bool;
 }
 
 pub struct Context<'a> {
@@ -1115,6 +1117,10 @@ impl Builder<'_, '_> {
                     return Ok(self.a.add(Op::Identical, &inputs, bool_));
                 }
                 if self.cx.host.is_identity(target) && inputs.len() == 1 && named.is_empty() {
+                    // `ty` has the type arguments of the call, and the function has `T`.
+                    if self.cx.host.adopts(ty) {
+                        return refuse("ssa: value of JavaScript");
+                    }
                     return Ok(inputs[0]);
                 }
                 let callee = Callee::Static(target);
@@ -1209,8 +1215,14 @@ impl Builder<'_, '_> {
                     if t == bool_ || !self.cx.host.trusts_casts() {
                         return refuse("ssa: implicit cast");
                     }
+                    if self.cx.host.adopts(t) {
+                        return refuse("ssa: value of JavaScript");
+                    }
                     v
                 } else if self.cx.host.trusts_explicit_casts() {
+                    if self.cx.host.adopts(t) {
+                        return refuse("ssa: value of JavaScript");
+                    }
                     v
                 } else {
                     let types = vec![self.static_ty(value)];

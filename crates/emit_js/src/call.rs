@@ -2195,8 +2195,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return None;
         }
         let (args, ret, _) = self.emit_args_for(fty, arguments, expected);
-        let arg = args.into_iter().next()?;
-        Some((Js::prim(format!("({arg})")), ret))
+        let arg = Js::prim(format!("({})", args.into_iter().next()?));
+        let from = (self.common_type(arguments.args[0].value)).unwrap_or(Ty::Dynamic);
+        Some((self.trusted_from(&arg, &from, &ret), ret))
     }
 
     pub fn emit_static_call(

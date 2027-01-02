@@ -801,6 +801,11 @@ dela são os do JavaScript (`Ctx::host_list`). O `length` sai do laço quando o 
 só lê a página (`page_reads.rs`), como no `dart2js`. Nada é posto em `window`: a
 página vê as classes globais que tem.
 
+Uma conversão que o nível não confere (a implícita em `-O3` e `-O4`, e o `as` com
+`dart2js:as:trust`) passa por `dart.adoptCast` ou `dart.adoptValue`, que só acham a
+classe do valor e nunca lançam (JS353). Só quando o tipo pode ser o de um objeto do
+JavaScript (`Ctx::adoption`), e só num programa com `HOST_VALUES`.
+
 Diferenças do `dart2js`, de propósito: em todas o nosso dá o que o motor diz.
 
 - Um `Proxy` de um `Uint8Array` não é lista. No `dart2js` ele só vira lista depois
@@ -818,10 +823,15 @@ Diferenças do `dart2js`, de propósito: em todas o nosso dá o que o motor diz.
   igual ao `identityHashCode` dele. No `dart2js` é 0 em todos. Um objeto que não
   guarda o número (congelado, ou um `Proxy` que recusa a escrita) tem 0 aqui também.
 
+- Um `Proxy` que conta as próprias leituras vê uma a mais numa conversão não
+  conferida: a marca que `dart.adoptCast` e `dart.adoptValue` leem. Ele vê também a
+  consulta do seu protótipo, na conversão e como argumento de uma chamada dinâmica.
+
 Falta:
 
-- JS353: uma lista de outra janela que passa por uma conversão que `-O3` e `-O4` não
-  conferem, e é usada direto depois dela, sem nenhuma pergunta do runtime antes.
+- JS370: em `-O3` e `-O4`, uma lista de outra janela passada como `Object?` a um
+  parâmetro ou campo que uma subclasse estreita (`covariant`, `Box<List<Object?>>`
+  visto como `Box<Object?>`), também o de uma coleção do SDK.
 - JS262: um membro de lista chamado num `Proxy` de array que inventa membros, um array
   congelado de outra janela cujo `Array.prototype` também está congelado, e o
   `hashCode` de um `Proxy` de função ou de array que inventa um número novo a cada

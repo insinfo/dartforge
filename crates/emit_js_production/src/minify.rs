@@ -352,6 +352,8 @@ const DART_WITHOUT_NAMES: &[&str] = &[
     "checkNativeNonNull",
     "adoptNative",
     "adoptRead",
+    "adoptCast",
+    "adoptValue",
 ];
 
 /// JavaScript methods whose *string* is a property name

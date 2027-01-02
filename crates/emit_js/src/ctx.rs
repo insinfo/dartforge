@@ -2531,6 +2531,75 @@ impl<'a> Ctx<'a> {
                 || (self.class_supers(c).iter()).any(|k| self.native_interfaces.contains(k)))
     }
 
+    /// The function of the runtime that gives a value its class where it becomes a
+    /// `t` and nothing checks it: an array of another window has no member of Dart
+    /// until the runtime sees it, and the use of a list does not ask. dart2js asks
+    /// at each use (`getInterceptor`). `None` where the use asks, or no such value can
+    /// come: in a program without interop, or with the DOM alone and no member that
+    /// gives a value that the page chose (`JS_GET_FLAG('HOST_VALUES')`).
+    pub fn adoption(&self, t: &Ty) -> Option<&'static str> {
+        if !self.finds_native_classes() || !self.filter.is_some_and(|f| f.host_values()) {
+            return None;
+        }
+        self.adoption_inside(t, false, &mut HashSet::default())
+    }
+    /// `bound`: `t` is the bound of a type parameter, or inside it. The type argument may be
+    /// more specific than the bound wherever the bound takes any object. `seen`: the type
+    /// parameters whose bound was read, each one once: it may come back inside its own
+    /// bound (`T extends (T?, int)`), and adds nothing there.
+    fn adoption_inside(
+        &self,
+        t: &Ty,
+        bound: bool,
+        seen: &mut HashSet<u32>,
+    ) -> Option<&'static str> {
+        let any = match t {
+            Ty::Dynamic | Ty::Void => bound,
+            Ty::Iface { class, .. } => {
+                if self.native_interface(*class) {
+                    return Some("adoptCast");
+                }
+                bound && self.takes_any_object(*class)
+            }
+            Ty::Param { id, .. } => {
+                seen.insert(*id)
+                    && (self.adoption_inside(&self.bound_of(*id), true, seen)).is_some()
+            }
+            Ty::FutureOr { arg, .. } => self.adoption_inside(arg, bound, seen).is_some(),
+            Ty::Record { pos, named, .. } => (pos.iter())
+                .chain(named.iter().map(|(_, t)| t))
+                .any(|t| self.adoption_inside(t, bound, seen).is_some()),
+            _ => false,
+        };
+        any.then_some("adoptValue")
+    }
+    /// `Object` and `Record`: a value of the type says nothing of its members, or fields.
+    fn takes_any_object(&self, class: ClassId) -> bool {
+        Some(class) == self.object || Some(class) == self.record_
+    }
+    /// Whether a value of type `t` may still have no class: nothing looked for it when it
+    /// became a `t`, a type that takes any object.
+    pub fn may_be_unadopted(&self, t: &Ty) -> bool {
+        self.takes_any(t, &mut HashSet::default())
+    }
+    /// Whether `t`, or a field of it, takes any object, or those of an interop type. `seen`
+    /// is that of [`Self::adoption_inside`].
+    fn takes_any(&self, t: &Ty, seen: &mut HashSet<u32>) -> bool {
+        match t {
+            Ty::Dynamic | Ty::Void => true,
+            Ty::Iface { class, .. } => {
+                self.takes_any_object(*class)
+                    || self.interop_ext_types.contains(class)
+                    || self.js_classes.contains_key(class)
+            }
+            Ty::Param { id, .. } => seen.insert(*id) && self.takes_any(&self.bound_of(*id), seen),
+            Ty::FutureOr { arg, .. } => self.takes_any(arg, seen),
+            Ty::Record { pos, named, .. } => (pos.iter())
+                .chain(named.iter().map(|(_, t)| t))
+                .any(|t| self.takes_any(t, seen)),
+            _ => false,
+        }
+    }
     /// Whether a value of type `t` gets its class in the member of the web library
     /// that got it from the browser: its uses are those of any list of the program,
     /// and none asks whether it came from another window.

@@ -297,6 +297,9 @@ impl Host for ContextHost<'_, '_> {
     fn trusts_explicit_casts(&self) -> bool {
         !self.checks.explicit_casts
     }
+    fn adopts(&self, t: TypeId) -> bool {
+        self.ctx.adoption(&self.ctx.ty_of(t)).is_some()
+    }
 }
 
 /// The text of the body is the same with any checks: it has no cast, no index

@@ -810,10 +810,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     None
                 };
                 let value = match target {
-                    Some(t)
-                        if self.checks.explicit_casts && !crate::own_sdk::is_top(self.ctx, &t) =>
-                    {
-                        self.as_cast(v, &t).code
+                    Some(t) if !crate::own_sdk::is_top(self.ctx, &t) => {
+                        if self.checks.explicit_casts {
+                            self.as_cast(v, &t).code
+                        } else {
+                            self.trusted_from(v, vty, &t).code
+                        }
                     }
                     _ => value_js.to_string(),
                 };
@@ -941,7 +943,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let cast = if self.checks.explicit_casts {
                     self.as_cast(v, &t)
                 } else {
-                    v.clone()
+                    self.trusted_from(v, vty, &t)
                 };
                 if cast.code == v.code {
                     return self.pattern_js(scope, &path, *pattern, &cast, &t, binds);

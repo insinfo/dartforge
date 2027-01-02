@@ -803,10 +803,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// The body of `fid` gives a value of type `got` where it needs a `want`
     /// with no check: the type proves it, or the function trusts its implicit
-    /// casts. `dynamic`, alone or inside a type, proves nothing (JS141).
+    /// casts. `dynamic`, alone or inside a type, proves nothing (JS141). Not where the
+    /// conversion gives the value its class ([`Ctx::adoption`]).
     fn fits_unchecked(&self, fid: FunctionElementId, got: &Ty, want: &Ty) -> bool {
         self.ctx.proves_subtype(got, want)
             || (!Checks::of_function(self.ctx, fid).downcasts
+                && self.ctx.adoption(want).is_none()
                 && self.ctx.fits_with_check(got, want))
     }
 

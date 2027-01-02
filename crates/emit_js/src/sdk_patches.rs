@@ -1311,6 +1311,27 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
         "  // Now that we know the signature matches, we can perform type checks.\n  for (var i = 0; i < requiredCount; ++i) {",
         "  // Now that we know the signature matches, we can perform type checks.\n  if (JS_GET_FLAG('OMIT_IMPLICIT_CHECKS')) return null;\n  for (var i = 0; i < requiredCount; ++i) {",
     ),
+    // A list of another window has its class only after something looks for it
+    // (`Ctx::adoption`), and here nothing does.
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "  if (JS_GET_FLAG('OMIT_IMPLICIT_CHECKS')) return null;\n",
+        r##"  if (JS_GET_FLAG('OMIT_IMPLICIT_CHECKS')) {
+    if (JS_GET_FLAG('HOST_VALUES')) {
+      for (var i = 0; i < actualsCount; ++i) {
+        adoptValue(JS('', '#[#]', actuals, i));
+      }
+      if (names != null) {
+        for (var name in names) {
+          adoptValue(JS('', '#[#]', namedActuals, name));
+        }
+      }
+    }
+    return null;
+  }
+"##,
+    ),
     (
         None,
         "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
@@ -1322,6 +1343,12 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
         "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
         "    if (setterType != null) {\n      return JS('', '#[#] = #.#(#)', obj, f, setterType,",
         "    if (setterType != null) {\n      if (JS_GET_FLAG('OMIT_IMPLICIT_CHECKS')) {\n        return JS('', '#[#] = #', obj, f, value);\n      }\n      return JS('', '#[#] = #.#(#)', obj, f, setterType,",
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "      if (JS_GET_FLAG('OMIT_IMPLICIT_CHECKS')) {\n        return JS('', '#[#] = #', obj, f, value);\n",
+        "      if (JS_GET_FLAG('OMIT_IMPLICIT_CHECKS')) {\n        if (JS_GET_FLAG('HOST_VALUES')) adoptValue(value);\n        return JS('', '#[#] = #', obj, f, value);\n",
     ),
     // A dynamic call names a program library's private member by its
     // production property (`_other$1c`, the library tag after the name,
@@ -3765,6 +3792,106 @@ adoptRead(obj, name) => JS<bool>('!', '# in Object(#)', name, obj)
     ? null
     : JS('', '#[#]', adoptNative(obj), name);
 
+/// `true` on the arrays of this window and on the objects of Dart, which need no class
+/// ([registerExtension] puts it there), and `false` on a record, whose fields may.
+final _readyProperty = JS('', 'Symbol("ready")');
+
+/// [adoptNative] where a value becomes a type of Dart and nothing checks it
+/// (`Ctx::adoption`). It is almost always an array of this window, and the engine
+/// reads one property of it together with the first use of the value. The rest is in
+/// another function: with a longer body the engine keeps the call.
+adoptCast(obj) {
+  if (JS<bool>('!', '# == null', obj)) return obj;
+  try {
+    if (JS<bool>('!', '#[#] === true', obj, _readyProperty)) return obj;
+  } catch (_) {
+    // A proxy that throws: what nothing checks does not throw here.
+    return obj;
+  }
+  return _adoptOther(obj);
+}
+
+/// [adoptCast] for a value of a type variable, or of a type of record: a field of
+/// a record may be such an object too.
+adoptValue(obj) {
+  if (JS<bool>('!', 'typeof # != "object" || # === null', obj, obj)) return obj;
+  try {
+    if (JS<bool>('!', '#[#] === true', obj, _readyProperty)) return obj;
+  } catch (_) {
+    return obj;
+  }
+  return _adoptSlow(obj);
+}
+
+_adoptSlow(obj) => _isRecord(obj) ? _adoptFields(obj) : _adoptOther(obj);
+
+_adoptOther(obj) {
+  try {
+    if (JS<bool>('!', 'typeof # == "object" && !(# instanceof #)', obj, obj,
+        JS_CLASS_REF(Object))) {
+      if (JS<bool>('!', 'ArrayBuffer.isView(#)', obj)) _knownView(obj);
+      adoptNative(obj);
+    }
+  } catch (_) {
+    // A proxy that throws.
+  }
+  return obj;
+}
+
+/// Whether [obj] is a record.
+bool _isRecord(obj) {
+  try {
+    return JS<bool>(
+        '!',
+        'typeof # == "object" && # !== null && # instanceof # && #[#] !== void 0',
+        obj,
+        obj,
+        obj,
+        JS_CLASS_REF(Object),
+        obj,
+        valuesProperty);
+  } catch (_) {
+    return false;
+  }
+}
+
+/// The records inside another one whose fields [_adoptFields] has seen.
+final _seenRecords = JS('', 'new WeakSet()');
+
+/// [adoptValue] for the fields of [record]. A record inside it is seen once in the
+/// program, since its fields do not change, and without recursion: it may be deep. The
+/// fields of [record] itself are read each time: they are few, and a look in the set
+/// costs more.
+_adoptFields(record) {
+  var inner = JS('', 'null');
+  void visit(record) {
+    try {
+      final values = JS<JSArray>('!', '#[#]', record, valuesProperty);
+      for (var i = 0; i < values.length; ++i) {
+        final value = JS('', '#[#]', values, i);
+        if (!_isRecord(value)) {
+          adoptValue(value);
+        } else if (!JS<bool>('!', '#.has(#)', _seenRecords, value)) {
+          JS('', '#.add(#)', _seenRecords, value);
+          if (JS<bool>('!', '# === null', inner)) inner = JS('', '[]');
+          JS('', '#.push(#)', inner, value);
+        }
+      }
+    } catch (_) {
+      // A proxy of a record that throws: its fields were not all seen.
+      JS('', '#.delete(#)', _seenRecords, record);
+    }
+  }
+
+  visit(record);
+  if (!JS<bool>('!', '# === null', inner)) {
+    for (var i = 0; i < JS<int>('!', '#.length', inner); ++i) {
+      visit(JS('', '#[#]', inner, i));
+    }
+  }
+  return record;
+}
+
 bool isJsInterop(obj) {
 "##,
     ),
@@ -3783,6 +3910,48 @@ bool isJsInterop(obj) {
 }
 
 bool _polyfill(window) => "##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
+        "  JS('', '#.set(#, #)', _extensionMap, name, dartExtType);\n",
+        r##"  JS('', '#.set(#, #)', _extensionMap, name, dartExtType);
+  if (JS_GET_FLAG('HOST_VALUES')) {
+    // At load: the engine compiles again what depends on a prototype that changes.
+    if (JS<bool>('!', '# === "Array"', name)) _markReady();
+  }
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
+        "/// Apply a previously registered extension for testing purposes.\n",
+        r##"void _markReady() {
+  try {
+    JS('', 'Object.defineProperty(#.prototype, #, {value: true})',
+        JS_CLASS_REF(Object), _readyProperty);
+    JS('', 'Object.defineProperty(Array.prototype, #, {value: true})',
+        _readyProperty);
+  } catch (_) {
+    // A page that froze its arrays: each of them takes the long way.
+  }
+}
+
+/// [record] is the prototype of a class of records.
+void _markRecord(record) {
+  JS('', 'Object.defineProperty(#, #, {value: false})', record, _readyProperty);
+}
+
+/// Apply a previously registered extension for testing purposes.
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/records.dart",
+        "  JS('', '#.set(#, #)', _records, shapeKey, newRecord);\n",
+        r##"  if (JS_GET_FLAG('HOST_VALUES')) _markRecord(recordPrototype);
+  JS('', '#.set(#, #)', _records, shapeKey, newRecord);
+"##,
     ),
     // `_children` is this text, whose class its annotation already says.
     (

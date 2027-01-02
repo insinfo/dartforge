@@ -611,9 +611,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// Converts `value`, what the operator of the compound assignment, `++` or
     /// `--` `node` gives, to the type written, when it is `dynamic`.
     fn coerce_operator_result(&self, node: ExprId, value: Js) -> Js {
-        if !self.checks.downcasts {
-            return value;
-        }
         // `++` and `--` have a write type only when the operator gives
         // `dynamic`.
         if matches!(self.expr(node).kind, ExprKind::Assign { .. })
@@ -622,7 +619,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return value;
         }
         match self.common_write_type(node) {
-            Some(t) if !crate::own_sdk::is_top(self.ctx, &t) => self.as_cast(&value, &t),
+            Some(t) if !crate::own_sdk::is_top(self.ctx, &t) => self.implicit_cast(&value, &t),
             _ => value,
         }
     }
@@ -638,9 +635,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return value;
         };
         match self.common_ty_in_scope(id) {
-            Some(t) if self.checks.downcasts && !crate::own_sdk::is_top(self.ctx, &t) => {
-                self.as_cast(&value, &t)
-            }
+            Some(t) if !crate::own_sdk::is_top(self.ctx, &t) => self.implicit_cast(&value, &t),
             _ => value,
         }
     }
@@ -1411,8 +1406,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let may_fail = js.code != "null"
                 || matches!(expected, Ty::Param { .. })
                 || !self.ctx.proves_subtype(&Ty::Null, expected);
-            if needs_cast && may_fail && self.checks.downcasts {
-                return (self.as_cast(&js, expected), expected.clone());
+            if needs_cast && may_fail {
+                if self.checks.downcasts {
+                    return (self.as_cast(&js, expected), expected.clone());
+                }
+                return (self.trusted(&js, expected), ty);
             }
             return (js, ty);
         }
@@ -2293,11 +2291,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // before the test, not the tear-off of `call`, not the
                 // instantiation of a generic function (JS117).
                 let (v, vty) = self.emit_expr(*value, None);
-                // `dart2js:as:trust`: the value is assumed to have the type.
-                if (self.proves_value(*value, &vty, &t) && !vty.is_dynamic())
-                    || !self.checks.explicit_casts
-                {
+                if self.proves_value(*value, &vty, &t) && !vty.is_dynamic() {
                     return (v, t);
+                }
+                // `dart2js:as:trust`: the value is assumed to have the type.
+                if !self.checks.explicit_casts {
+                    return (self.trusted_from(&v, &vty, &t), t);
                 }
                 if let Some(cast) = self.non_null_cast(&v, &vty, &t) {
                     return (cast, t);
@@ -2900,8 +2899,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
                 // A `dynamic` spread is cast to `Iterable`/`Map` and each
                 // element to the literal's type, as the CFE does.
-                let checked = vty.is_dynamic() && self.checks.downcasts;
-                let vty = if checked {
+                let converted = vty.is_dynamic();
+                let vty = if converted {
                     let class = if value_ty.is_some() {
                         self.ctx.map_
                     } else {
@@ -2911,9 +2910,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         Some(class) => {
                             let n = if value_ty.is_some() { 2 } else { 1 };
                             let target = Ty::iface_args(class, vec![Ty::Dynamic; n]);
-                            let cast = self.as_cast(&Js::prim(t.clone()), &target);
-                            crate::emit_line!(self.w, "{t} = {};", cast.code);
-                            target
+                            let cast = self.implicit_cast(&Js::prim(t.clone()), &target);
+                            if cast.code != t {
+                                crate::emit_line!(self.w, "{t} = {};", cast.code);
+                            }
+                            if self.checks.downcasts { target } else { vty }
                         }
                         None => vty,
                     }
@@ -2921,8 +2922,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     vty
                 };
                 let element = |s: &Self, code: String, ty: &Ty| {
-                    if checked {
-                        s.as_cast(&Js::prim(code), ty).code
+                    if converted {
+                        s.implicit_cast(&Js::prim(code), ty).code
                     } else {
                         code
                     }
@@ -3886,7 +3887,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     if let Some(Ty::Iface { class, .. }) = self.extension_this.clone() {
                         if let Some(rep) = self.ctx.program.class(class).representation {
                             if self.ctx.program.variable(rep).name == sym {
-                                return (Js::prim("$this"), self.ctx.var_ty(rep));
+                                let ty = self.ctx.var_ty(rep);
+                                return (self.trusted(&Js::prim("$this"), &ty), ty);
                             }
                         }
                     }
@@ -4241,7 +4243,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             if let Ty::Iface { class, .. } = recv_ty.non_null() {
                 if let Some(rep) = self.ctx.program.class(class).representation {
                     if self.ctx.name(self.ctx.program.variable(rep).name) == name {
-                        return (recv.clone(), self.ctx.var_ty(rep));
+                        // `JSUint8Array.toDart` only reads it, and gives a list.
+                        let ty = self.ctx.var_ty(rep);
+                        return (self.trusted(recv, &ty), ty);
                     }
                 }
             }
@@ -6391,7 +6395,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// The type that the write of `recv[index] op= v` converts the index to
     /// again: a `dynamic` index was only converted to what `[]` takes, `read`.
     /// `write` is what `[]=` takes. `first`: this conversion runs before the one of
-    /// `[]`, and says which type refuses an index that fits neither.
+    /// `[]`, and says which type refuses an index that fits neither. Where nothing is
+    /// checked, only a type whose values still have to get their class counts.
     fn index_write_cast(
         &self,
         index: ExprId,
@@ -6399,9 +6404,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         write: Option<Ty>,
         first: bool,
     ) -> Option<Ty> {
-        if !self.checks.downcasts || !self.common_type(index)?.is_dynamic() {
+        if !self.common_type(index)?.is_dynamic() {
             return None;
         }
+        let write =
+            write.filter(|write| self.checks.downcasts || self.ctx.adoption(write).is_some());
         write.filter(|write| match read {
             Some(read) if first => read != write,
             Some(read) => !self.ctx.proves_subtype(read, write),
@@ -6430,7 +6437,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let (js, cast) = match cast {
             Some(to) if first => {
                 let (js, _) = self.emit_expr(index, None);
-                let js = self.as_cast(&js, &to);
+                let js = self.implicit_cast(&js, &to);
                 match read {
                     Some(read) => (self.coerce_to(js, Ty::Dynamic, &read).0, None),
                     None => (js, None),
@@ -7690,9 +7697,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             self.ctx.iterable_
         };
         match class {
-            Some(class) if ty.is_dynamic() && self.checks.downcasts => {
+            Some(class) if ty.is_dynamic() => {
                 let target = Ty::iface_args(class, vec![Ty::Dynamic]);
-                (self.as_cast(&js, &target), target)
+                if self.checks.downcasts {
+                    (self.as_cast(&js, &target), target)
+                } else {
+                    (self.trusted(&js, &target), ty)
+                }
             }
             _ => (js, ty),
         }
@@ -7715,8 +7726,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// `value`, converted to `declared` when `element` is `dynamic`.
     fn checked_element(&self, value: &str, element: &Ty, declared: &Ty) -> String {
-        if element.is_dynamic() && !declared.is_dynamic() && self.checks.downcasts {
-            self.as_cast(&Js::prim(value.to_string()), declared).code
+        if element.is_dynamic() && !declared.is_dynamic() {
+            (self.implicit_cast(&Js::prim(value.to_string()), declared)).code
         } else {
             value.to_string()
         }
@@ -8717,7 +8728,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         };
         // An argument of the call, and so before the value; a value that is used
         // was computed before the call.
-        let idx = self.as_cast(&idx, to);
+        let idx = self.implicit_cast(&idx, to);
         if discarded {
             return self.emit_index_set(&recv, recv_ty, &idx, v);
         }
@@ -8880,7 +8891,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 let mut first = None;
                                 let mut value = assign;
                                 if let Some(to) = &at.cast {
-                                    idx = s.as_cast(&idx, to);
+                                    idx = s.implicit_cast(&idx, to);
                                     if !discarded {
                                         first = Some(std::mem::replace(
                                             &mut value,
