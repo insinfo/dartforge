@@ -132,6 +132,7 @@
 3	1176_the_function_of_a_member	parameter check	the function of a member with a covariant parameter, called with a value of the wrong type, no longer throws `TypeError`
 3	1352_a_class_adds_a_reason_to_check	parameter check	the methods of the program take a value of the wrong type, as in dart2js
 3	1353_a_bound_that_only_the_interface_makes_covariant	parameter check	a type argument outside its bound no longer throws `TypeError`
+3	1356_members_through_what_an_extension_type_shows	implicit downcast	a member whose type has the type parameter of its class in a parameter position is no longer checked when it is read through a wider type, as in dart2js
 3	1343_the_type_of_a_method_taken_from_the_sdk	parameter check	a list of `int` takes a `double` and a text, which no longer throw `TypeError`, as in dart2js
 3	1346_a_type_variable_whose_bound_is_dynamic	dynamic-call argument check	the operators and members called on a value of type `T extends dynamic` no longer check their argument, and `next(a ?? 1)` no longer converts its `dynamic` value to `int`, as in dart2js
 3	1347_loops_over_a_type_variable_whose_bound_is_dynamic	implicit downcast	the source of a loop and its elements are no longer converted to `Iterable<dynamic>` and to the type of the variable, as in dart2js

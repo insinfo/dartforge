@@ -5466,7 +5466,47 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             _ => recv_expr,
         };
         let nominal = self.extension_receiver_type(recv_expr);
+        // What an extension type shows of its object (`Base<num>`), and not the type in the
+        // representation (`Base<int>`), from which the emission goes on.
+        if self.checks.downcasts
+            && nominal.is_none()
+            && let Some(object) = recv_expr
+            && let Some((seen, shown)) = self.shown_by_static_type(object, recv_ty, name, e, read)
+        {
+            return self.seen_value_check(js, e, None, &seen, name, &shown, read);
+        }
         self.seen_value_check(js, e, nominal, recv_ty, name, result, read)
+    }
+
+    /// The static type of the receiver `object`, where the emission has another one,
+    /// `recv_ty`, for it, and the type of the member `name` through the static one.
+    fn shown_by_static_type(
+        &self,
+        object: ExprId,
+        recv_ty: &Ty,
+        name: &str,
+        e: Option<ExprId>,
+        read: bool,
+    ) -> Option<(Ty, Ty)> {
+        // As in [`Self::seen_value_check`].
+        if let Ty::Iface { class, .. } = recv_ty
+            && self.ctx.libs[self.ctx.lib_of_class(*class).0 as usize].is_sdk
+        {
+            return None;
+        }
+        if self.ctx.is_write_target(self.unit, object) {
+            return None;
+        }
+        let seen = self.common_type(object)?.non_null();
+        if seen.args().is_empty() || seen == recv_ty.non_null() {
+            return None;
+        }
+        let member = self.ctx.lookup_member(&seen, name, false, self.lib)?;
+        if !self.contravariant_member(&member, read) {
+            return None;
+        }
+        let shown = self.shown_result(&member, e, read)?;
+        Some((seen, shown))
     }
 
     /// [`Self::contravariant_read_check`] of `js`, a value that the member `name` of
@@ -5529,6 +5569,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return js;
         }
         let object = self.receiver_ty(target, object);
+        // `result` may come from the representation of an extension type.
+        let member = self.ctx.lookup_member(&object, "call", false, self.lib);
+        let shown = member.and_then(|m| self.shown_result(&m, Some(e), false));
+        let result = shown.as_ref().unwrap_or(result);
         self.contravariant_read_check(js, Some(e), Some(target), &object, "call", result, false)
     }
 
@@ -5632,10 +5676,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     /// The static type of `e`, which reads the member `m` that an extension type
-    /// shows or calls it, before the implicit instantiation of a generic function.
+    /// shows or calls it, before the implicit instantiation of a generic function. The
+    /// target of a compound assignment has no type of its own in the inference.
     fn shown_result(&self, m: &Member, e: Option<ExprId>, read: bool) -> Option<Ty> {
         let unit = self.ctx.bodies.units.get(self.unit.0 as usize)?;
         if let Some(e) = e
+            && !self.ctx.is_write_target(self.unit, e)
             && unit.tearoff_instantiation(e).is_none()
             && let Some(ty) = self.common_type(e)
         {
