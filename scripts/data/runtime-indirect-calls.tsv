@@ -23,8 +23,8 @@ abi::dart_r7_invoke	1	1	1	1	runs_dart	the calls of generated code; each row that
 abi::dart_r7_invoke::{closure}	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
 abi::dart_v0	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
 abi::dart_v0::{closure}	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
-abi::dart_v1	1	1	1	0	runs_dart	the calls of generated code; each row that reaches them
-abi::dart_v1::{closure}	1	1	1	0	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_v1	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_v1::{closure}	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
 abi::dart_v2	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
 abi::dart_v2::{closure}	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
 abi::dart_v3	1	1	1	0	runs_dart	the calls of generated code; each row that reaches them
@@ -32,6 +32,7 @@ abi::dart_v3::{closure}	1	1	1	0	runs_dart	the calls of generated code; each row 
 dartforge_init	1	1	1	1	all	runs the initialization of the program
 dartforge_publish_generation	4	4	4	4	all	runs the registration of a new generation
 std::thread::local::LocalKey::try_with	1	1	1	1	-	the first value of a thread local, mentioned by its key
+abi::register_rti_table	1	1	1	1	-	`settle_kept_classes`, which writes only the tables of types
 abi::remove_live_isolate	1	1	1	1	all	an action another thread asked for
 abi::serve_safepoints	1	1	1	0	all	an action another thread asked for
 abi::unmark_main_isolate	1	1	1	1	all	an action another thread asked for
@@ -89,7 +90,6 @@ space::ObjectSpace::young_marked::{closure}	1	1	1	1	-	a function of this crate t
 <&dyn rustls::crypto::KeyProvider as core::fmt::Debug>::fmt	1	1	1	0	-	the tables of `std`, whose values this crate makes
 <&dyn rustls::crypto::SecureRandom as core::fmt::Debug>::fmt	1	1	1	0	-	the tables of `std`, whose values this crate makes
 <&dyn rustls::crypto::SupportedKxGroup as core::fmt::Debug>::fmt	1	1	1	0	-	the tables of `std`, whose values this crate makes
-<alloc::boxed::Box as core::iter::traits::iterator::Iterator>::next	1	1	1	1	-	the tables of `std`, whose values this crate makes
 <alloc::boxed::Box as core::ops::function::Fn>::call	1	1	1	1	-	the tables of `std`, whose values this crate makes
 core::fmt::Formatter::write_fmt	1	1	1	1	-	the tables of `std`, whose values this crate makes
 core::io::error::Error::is_interrupted	1	1	1	1	-	the tables of `std`, whose values this crate makes
@@ -98,6 +98,7 @@ core::ptr::drop_glue	1	1	1	1	-	the tables of `std`, whose values this crate make
 <heap::HeapGraph as arc::ArcGraph>::edges	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
 <heap::HeapGraph as arc::ArcGraph>::take_edges	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
 <heap::HeapGraph as arc::ArcGraph>::take_edges::{closure}	2	2	2	2	-	an argument `&dyn Fn`, mentioned by the function that makes it
+<fn as core::ops::function::FnMut>::call_mut	0	0	0	1	-	the iteration of a set of `std`, which takes the key of each entry
 abi::block_node	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
 abi::block_node::{closure}	3	3	3	3	-	an argument `&dyn Fn`, mentioned by the function that makes it
 abi::fixed_list_node::{closure}	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
@@ -108,6 +109,6 @@ hashbrown::raw::RawTableInner::rehash_in_place	1	1	1	1	-	an argument `&dyn Fn`, 
 heap::Heap::arc_drain_zeros	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
 heap::Heap::ref_positions	3	3	3	3	-	an argument `&dyn Fn`, mentioned by the function that makes it
 heap::Heap::visit_attachment_edges	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
-heap::Heap::visit_strong_references::{closure}	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
+heap::Heap::visit_body_references::{closure}	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
 heap::visit_frame	3	3	3	0	-	an argument `&dyn Fn`, mentioned by the function that makes it
 __rust_try	2	2	3	0	-	`catch_unwind`, whose closure is mentioned by the caller
