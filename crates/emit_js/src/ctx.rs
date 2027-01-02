@@ -2403,17 +2403,28 @@ impl<'a> Ctx<'a> {
             _ => false,
         }
     }
+    /// `t` through the bounds of its type variables, at any length of the
+    /// chain (`X0 extends X1, …, Xn extends String`), keeping a `?` met on the
+    /// way. A cycle of bounds is an error of the front end; here it ends at a
+    /// type variable. The next bound depends only on the variable, so Brent's
+    /// method finds the cycle in linear time without a set or a limit.
     pub fn resolve_param_bound(&self, t: &Ty) -> Ty {
         let mut t = t.clone();
-        let mut guard = 0;
+        let mut mark: Option<u32> = None;
+        let (mut power, mut steps) = (1usize, 0usize);
         while let Ty::Param { id, nullable, .. } = &t {
-            let b = self.bound_of(*id);
-            let n = *nullable;
-            t = if n { b.with_nullable(true) } else { b };
-            guard += 1;
-            if guard > 100 {
+            let (id, n) = (*id, *nullable);
+            if mark == Some(id) {
                 break;
             }
+            if steps == power {
+                mark = Some(id);
+                power *= 2;
+                steps = 0;
+            }
+            steps += 1;
+            let b = self.bound_of(id);
+            t = if n { b.with_nullable(true) } else { b };
         }
         t
     }
