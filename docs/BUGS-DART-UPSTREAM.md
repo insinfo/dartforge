@@ -3618,8 +3618,9 @@ void main() {
   `Isolate.pause`, a pausa só para os eventos da fila, e o `ping` é uma mensagem
   de controle. O teste oficial `tests/lib/isolate/ping_pause_test.dart` espera a
   resposta e está em `Skip` por causa da
-  [#37787](https://github.com/dart-lang/sdk/issues/37787). Caso:
-  `corpus/native/536`.
+  [#37787](https://github.com/dart-lang/sdk/issues/37787). O `kill` com a mesma
+  prioridade, que é a padrão, tem o mesmo defeito: um isolado pausado só termina
+  depois do `resume`. Casos: `corpus/native/536` e `corpus/native/1319`.
 - **dartdevc 3.6.2 e 3.14.5 (UP133):** `await window.requestFileSystem(10)` lança
   um erro de tipo no Chrome, porque a classe `DOMFileSystem` não tem construtor
   global e o objeto fica sem a classe `FileSystem` do `dart:html`; o dart2js
