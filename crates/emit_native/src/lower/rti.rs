@@ -2187,21 +2187,22 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// of a generator without a written return (the CFE rule,
     /// `tipos_de_execucao_de_funcoes`), otherwise the inferred one — that of the expression, or
     /// that of the local, whose return without a written type comes from the body (`g() { return
-    /// 1; }` is `() => int`, not `() => dynamic`).
+    /// 1; }` is `() => int`, not `() => dynamic`). That of a generic literal that
+    /// its own context instantiates is the one before the instantiation: its type
+    /// parameters are the ones that the body reads.
     pub fn literal_function_type(
         &self,
         ast: &ast::Ast,
         fid: ast::FunctionId,
         expr: Option<ast::ExprId>,
     ) -> Option<dartforge_types::table::TypeId> {
-        let execution = self
-            .ctx
-            .bodies
-            .units
-            .get(self.unit_id.0 as usize)
-            .and_then(|u| u.function_runtime_type(fid));
+        let types = self.ctx.bodies.units.get(self.unit_id.0 as usize);
+        let execution = types.and_then(|u| u.function_runtime_type(fid));
         execution.or_else(|| match expr {
-            Some(e) => self.ctx.get_type(self.unit_id, e),
+            Some(e) => types
+                .and_then(|u| u.instantiated_functions.get(&e))
+                .map(|&generic| self.ctx.erase(generic))
+                .or_else(|| self.ctx.get_type(self.unit_id, e)),
             None => ast
                 .function(fid)
                 .name
