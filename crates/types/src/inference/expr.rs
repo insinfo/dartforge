@@ -2184,7 +2184,11 @@ fn is_tear_off(inf: &BodyInferrer<'_>, cx: &Body, e: ExprId) -> bool {
             }
             | Resolved::ExtensionMember { member: f, .. },
         ) => *f,
-        _ => return false,
+        // The primary constructor of an extension type is not an element.
+        _ => {
+            return matches!(&ast(inf, cx).expr(e).kind, ExprKind::Property { .. })
+                && inf.primary_constructor_named(cx, e).is_some();
+        }
     };
     matches!(
         &ast(inf, cx).expr(e).kind,
@@ -8624,13 +8628,10 @@ pub(crate) fn declare_local(
 }
 
 impl<'a> BodyInferrer<'a> {
-    /// Constant expression (specification, "Constants"), over the resolution
-    /// already done: literals, referenced constants, `const` constructors and
-    /// collections, operators over constants, `?:`, interpolation, types.
-    /// `tgt` (of a call) is the primary constructor of an extension type
-    /// declared `const` (`extension type const E._(int v)`: `E._(1)`), which is
-    /// not an element and therefore has no `Resolved::Constructor`.
-    fn const_primary(&self, cx: &Body, tgt: ExprId) -> bool {
+    /// The extension type whose primary constructor `tgt` refers to, called or torn off
+    /// (`E(1)`, `E.new`, `p.E<int>.named`): it is not an element, and therefore has no
+    /// `Resolved::Constructor`.
+    fn primary_constructor_named(&self, cx: &Body, tgt: ExprId) -> Option<ClassId> {
         let a = ast(self, cx);
         let bt = &self.body_types.units[cx.unit.0 as usize];
         // The class that an expression names, with or without an import prefix and type
@@ -8659,16 +8660,18 @@ impl<'a> BodyInferrer<'a> {
             ExprKind::DotShorthand { name, .. } => (named(tgt), Some(name.sym)),
             _ if named(tgt).is_some() => (named(tgt), None),
             ExprKind::Property { target, name, .. } => (named(*target), Some(name.sym)),
-            _ => return false,
+            _ => return None,
         };
         let the_name = the_name.filter(|n| Some(*n) != self.sym.new_);
-        let (Some(c), Some(the_name)) = (c, the_name.or(self.sym.empty)) else {
-            return false;
-        };
-        if self.constructor_or_primary(c, the_name) != Some(None) {
-            return false;
-        }
-        let Some(d) = self.program.class(c).decl else {
+        let (c, the_name) = (c?, the_name.or(self.sym.empty)?);
+        (self.constructor_or_primary(c, the_name) == Some(None)).then_some(c)
+    }
+
+    /// `tgt` (of a call) is the primary constructor of an extension type
+    /// declared `const` (`extension type const E._(int v)`: `E._(1)`).
+    fn const_primary(&self, cx: &Body, tgt: ExprId) -> bool {
+        let declaration = self.primary_constructor_named(cx, tgt);
+        let Some(d) = declaration.and_then(|c| self.program.class(c).decl) else {
             return false;
         };
         matches!(&self.program.unit(d.unit).ast.decl(d.decl).kind, ast::DeclKind::ExtensionType(et) if et.const_)
@@ -8700,6 +8703,9 @@ impl<'a> BodyInferrer<'a> {
         }
     }
 
+    /// Constant expression (specification, "Constants"), over the resolution
+    /// already done: literals, referenced constants, `const` constructors and
+    /// collections, operators over constants, `?:`, interpolation, types.
     pub(crate) fn is_constant(&self, cx: &Body, e: ExprId) -> bool {
         let a = &self.program.unit(cx.unit).ast;
         let bt = &self.body_types.units[cx.unit.0 as usize];

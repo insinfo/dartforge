@@ -360,6 +360,46 @@ fn implicit_instantiation_through_future_or() {
     }
 }
 
+/// The `call` of an object in parentheses is recorded at the object, for the analyzer
+/// too: it is there that the lint `implicit_call_tearoffs` reports it.
+#[test]
+fn implicit_call_inside_parentheses() {
+    for for_compile in [false, true] {
+        let tmp = tempdir().unwrap();
+        let sdk = mock_sdk(tmp.path());
+        let mut interner = Interner::new();
+        let main_dart = tmp.path().join("main.dart");
+        let source = r#"
+            library test;
+            import 'dart:core';
+            class K { int call() => 1; }
+            void test(int Function()? f, int Function() g) {
+                f ??= (K());
+                g = ((K()));
+                final int Function() h = (K());
+            }
+            "#;
+        fs::write(&main_dart, source).unwrap();
+        let program = load(&main_dart, &sdk, None, &mut interner).expect("loads the test program");
+        let mut table = TypeTable::new();
+        table.for_compile = for_compile;
+        let core = CoreTypes::init(&mut table, &program, &interner);
+        let (mut outline, _) = resolve_outline(&program, &interner, &mut table, &core);
+        let (bodies, found) =
+            infer_program_bodies(&program, &interner, &mut table, &core, &mut outline);
+        assert!(found.is_empty(), "{found:?}");
+        let unit = program.library(program.entry.unwrap()).units[0];
+        let recorded = &bodies.units[unit.0 as usize].implicit_calls;
+        let written: Vec<&str> = (recorded.iter())
+            .map(|&e| {
+                let span = program.unit(unit).ast.expr(e).span;
+                &source[span.start..span.end]
+            })
+            .collect();
+        assert_eq!(written, ["K()"; 3]);
+    }
+}
+
 /// A generic function returned from an `async` body is converted to the future
 /// value type (FE29); where no instantiation has that type, and inside the
 /// arguments of the returned expression, the program is still refused. The
