@@ -15,6 +15,7 @@
 use crate::generator::{Format, Generation, Generator};
 use dartforge_elements::environment::{CompilationEnvironment, EnvironmentTarget};
 use dartforge_elements::sdk::SdkLayout;
+use dartforge_elements::user_cache::{Entry, Kept, is_key};
 use std::path::{Path, PathBuf};
 
 mod context_calls;
@@ -399,6 +400,18 @@ fn load_source_libraries(
     Ok((program, interner))
 }
 
+/// The id tables in the user's directory, of some 100 KB each, read whole.
+const IDS_IN_USER_CACHE: Kept = Kept {
+    most: 16,
+    rest: std::time::Duration::ZERO,
+    name: |name| match name.split_once('.')? {
+        (key, "tsv") => is_key(key, 32).then_some(Entry::Whole),
+        (key, unfinished) => {
+            (is_key(key, 32) && unfinished.ends_with(".tmp")).then_some(Entry::Unfinished)
+        }
+    },
+};
+
 /// The id table of the source SDK classes (`context::IdTable`),
 /// computed once per content of the SDK, of the overlay and of the compiler,
 /// and kept in `<cache native>/sdk_ids/<key>.tsv`. The program uses it to
@@ -443,7 +456,10 @@ pub fn sdk_class_ids(
         .ok()
         .and_then(|t| IdTable::from_string(&t))
     {
-        Some(t) => t,
+        Some(t) => {
+            dartforge_elements::user_cache::used(&file);
+            t
+        }
         None => {
             let lib_dir_c = lib_dir.to_path_buf();
             let t = std::thread::Builder::new()
@@ -476,6 +492,7 @@ pub fn sdk_class_ids(
             if std::fs::rename(&tmp, &file).is_err() {
                 let _ = std::fs::remove_file(&tmp);
             }
+            IDS_IN_USER_CACHE.limit(&dir, &file);
             t
         }
     };

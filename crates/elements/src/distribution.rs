@@ -153,3 +153,14 @@ pub fn private_folder() -> Option<PathBuf> {
     let dir = std::env::temp_dir().join("dartforge-cache");
     (dir.is_absolute() && std::fs::create_dir_all(&dir).is_ok()).then_some(dir)
 }
+
+/// Whether `path` is in a folder with the name of [`private_folder`].
+pub(crate) fn in_private_folder(path: &Path) -> bool {
+    let inside = path.strip_prefix(std::env::temp_dir()).ok();
+    let name = inside.and_then(|p| p.components().next()?.as_os_str().to_str());
+    let user = name.and_then(|name| name.strip_prefix("dartforge-cache"));
+    user.is_some_and(|user| match user.strip_prefix('-') {
+        Some(number) => !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()),
+        None => user.is_empty() && cfg!(not(unix)),
+    })
+}

@@ -21,17 +21,29 @@
 use crate::load::string_lit_value;
 use crate::model::UnitRole;
 use crate::sdk::SdkLayout;
+use crate::user_cache::{Entry, Kept, is_key};
 use dartforge_frontend::ast::{Ast, CompilationUnit, DirectiveKind};
 use dartforge_intern::Interner;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Format version; changing it invalidates every cache.
 const FORMAT: u32 = 5; // 5: `Ast::loop_metadata`; 4: `Ast::local_metadata`; 3: patch parts with the `Patch` role (main had already gone to 2)
 
-/// How many analyzed SDKs the user's directory keeps, of some 10 MB each.
-const MOST_SDKS: usize = 16;
+/// The analyzed SDKs in the user's directory, of some 10 MB each: each version of the
+/// compiler, set of `-D` and SDK has its own. The whole file is read at once.
+const IN_USER_CACHE: Kept = Kept {
+    most: 16,
+    rest: Duration::ZERO,
+    name: |name| match name.strip_prefix("sdk-")?.split_once(".bin")? {
+        (key, "") => is_key(key, 16).then_some(Entry::Whole),
+        (key, unfinished) => {
+            (is_key(key, 16) && unfinished.starts_with('.')).then_some(Entry::Unfinished)
+        }
+    },
+};
 
 /// An already analyzed SDK unit.
 #[derive(Serialize, Deserialize)]
@@ -328,58 +340,13 @@ impl SdkCache {
             return built.map(|c| (c, false));
         };
         let path = dir.join(format!("sdk-{}.bin", Self::hash(sdk, target)));
-        let of_user = Self::named_directory().is_none();
         if let Some(c) = Self::open(&path) {
-            if of_user {
-                Self::used(&path);
-            }
+            crate::user_cache::used(&path);
             return Ok((c, true));
         }
         let built = Self::build_and_write(sdk, &path)?;
-        if of_user {
-            Self::keep_newest(&dir, &path);
-        }
+        IN_USER_CACHE.limit(&dir, &path);
         Ok((built, false))
-    }
-
-    /// Dates a file of the user's directory that is read, once a day, for
-    /// [`Self::keep_newest`].
-    fn used(path: &Path) {
-        let now = std::time::SystemTime::now();
-        let old = |m: std::fs::Metadata| {
-            let age = now.duration_since(m.modified().ok()?).ok()?;
-            (age.as_secs() > 24 * 60 * 60).then_some(())
-        };
-        if std::fs::metadata(path).ok().and_then(old).is_some()
-            && let Ok(file) = std::fs::File::options().append(true).open(path)
-        {
-            let _ = file.set_modified(now);
-        }
-    }
-
-    /// Keeps the [`MOST_SDKS`] last used SDKs of the user's directory: each version
-    /// of the compiler, set of `-D` and SDK has its own, and nobody looks at that
-    /// directory. `written` stays.
-    fn keep_newest(dir: &Path, written: &Path) {
-        let is_ours = |path: &Path| {
-            let name = path.file_name().and_then(|name| name.to_str());
-            name.and_then(|name| name.strip_prefix("sdk-")?.strip_suffix(".bin"))
-                .is_some_and(|key| key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit()))
-        };
-        let mut found: Vec<_> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.ok()?.path();
-                let date = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
-                (is_ours(&path) && path != written).then_some((date, path))
-            })
-            .collect();
-        found.sort();
-        let extra = (found.len() + 1).saturating_sub(MOST_SDKS);
-        for (_, path) in &found[..extra] {
-            let _ = std::fs::remove_file(path);
-        }
     }
 
     /// Interns the cache's symbols into `interner`, in the original order. Fails

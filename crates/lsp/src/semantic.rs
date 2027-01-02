@@ -10,6 +10,7 @@ use dartforge_elements::{
     load::load_lenient_outline,
     model::{Program, UnitId},
     sdk::SdkLayout,
+    user_cache::{Entry, Kept, is_key},
 };
 use dartforge_intern::Interner;
 use url::Url;
@@ -2302,6 +2303,33 @@ fn run_index_child(exe: &std::path::Path, request: &IndexRequest) -> Option<Vec<
     output.status.success().then_some(output.stdout)
 }
 
+/// The indexes in the user's directory, one for each project that was opened.
+const IN_USER_CACHE: Kept = Kept {
+    most: 32,
+    rest: std::time::Duration::ZERO,
+    name: |name| match name.strip_prefix("reference-index-")?.split_once(".bin")? {
+        (key, "") => is_key(key, 16).then_some(Entry::Whole),
+        (key, unfinished) => {
+            (is_key(key, 16) && unfinished.starts_with('.')).then_some(Entry::Unfinished)
+        }
+    },
+};
+
+/// Keeps `index` in `path`, whole or not at all: another editor may read it.
+fn keep_index(path: &std::path::Path, index: &[u8]) {
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(dir);
+    let unfinished = path.with_extension(format!("bin.{}", std::process::id()));
+    let moved =
+        std::fs::write(&unfinished, index).and_then(|()| std::fs::rename(&unfinished, path));
+    if moved.is_err() {
+        let _ = std::fs::remove_file(&unfinished);
+    }
+    IN_USER_CACHE.limit(dir, path);
+}
+
 /// Where the index of `root` is kept between sessions (the user's cache).
 fn index_cache_path(root: &std::path::Path, sdk: &std::path::Path) -> Option<std::path::PathBuf> {
     let key = format!("{}\n{}", root.display(), sdk.display());
@@ -2325,7 +2353,9 @@ fn load_cached_index(
     documents: &DocumentStore,
     entry: &std::path::Path,
 ) -> Option<crate::reference_index::ReferenceIndex> {
-    let bytes = crate::memory::file_bytes(&index_cache_path(root, sdk)?)?;
+    let path = index_cache_path(root, sdk)?;
+    let bytes = crate::memory::file_bytes(&path)?;
+    dartforge_elements::user_cache::used(&path);
     let index = crate::reference_index::ReferenceIndex::decode(&bytes)?;
     if index.root != root || !index.package_configuration_current(entry) {
         return None;
@@ -2539,8 +2569,7 @@ impl SemanticAnalyzer {
                 std::thread::spawn(move || {
                     let bytes = run_index_child(&exe, &request);
                     if let (Some(b), Some(c)) = (&bytes, cache) {
-                        let _ = c.parent().map(std::fs::create_dir_all);
-                        let _ = std::fs::write(c, b);
+                        keep_index(&c, b);
                     }
                     let _ = sender.send(bytes);
                 });

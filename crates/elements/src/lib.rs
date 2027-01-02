@@ -32,6 +32,7 @@ pub mod sdk_discovery;
 pub mod sdk_symbols;
 pub mod switches;
 pub mod unit_cache;
+pub mod user_cache;
 
 pub use config::*;
 pub use load::*;

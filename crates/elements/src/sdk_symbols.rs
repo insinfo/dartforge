@@ -249,6 +249,21 @@ pub fn write_by_content(
     })
 }
 
+/// The corrected files in the user's directory: some 50 for each version of the
+/// compiler and of the SDK, and 5 MB. A compilation reads them after all were made, so
+/// none of the last days goes. An entry was `<key>-<file>`, and now is `<key>/<file>`.
+const IN_USER_CACHE: crate::user_cache::Kept = crate::user_cache::Kept {
+    most: 512,
+    rest: std::time::Duration::from_secs(7 * 24 * 60 * 60),
+    name: |name| {
+        let old = name
+            .split_once('-')
+            .filter(|(_, file)| file.ends_with(".dart"));
+        let key = old.map_or(name, |(key, _)| key);
+        crate::user_cache::is_key(key, 16).then_some(crate::user_cache::Entry::Whole)
+    },
+};
+
 fn write_in(dir: &std::path::Path, file: &str, text: &str) -> Option<std::path::PathBuf> {
     use std::hash::{Hash, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -258,6 +273,7 @@ fn write_in(dir: &std::path::Path, file: &str, text: &str) -> Option<std::path::
     let path = dir.join(format!("{:016x}", h.finish())).join(file);
     let written = || std::fs::read_to_string(&path).is_ok_and(|t| t == text);
     if written() {
+        crate::user_cache::used(&path);
         return Some(path);
     }
     std::fs::create_dir_all(path.parent()?).ok()?;
@@ -271,6 +287,7 @@ fn write_in(dir: &std::path::Path, file: &str, text: &str) -> Option<std::path::
             return None;
         }
     }
+    IN_USER_CACHE.limit_once(dir, &path);
     Some(path)
 }
 
