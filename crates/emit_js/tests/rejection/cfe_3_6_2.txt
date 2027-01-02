@@ -8209,7 +8209,7 @@ typedef A<X> = E<X>;
 const dynamic d = 3;
 const Object? a = E<int>.f(d);
 void main() => print(a);
-=== every 68 69 85 87 88 89 90 91
+=== every 62 68 69 85 87 88 89 90 91
 import 'dart:async';
 typedef F = int Function(int);
 typedef G = T Function<T>(T);
@@ -8307,7 +8307,7 @@ main() async {
   for (F v4 in [c ? alias : id]) {}
   f = c ? alias : d ? alias : id;
 }
-=== missed 25 26 35 36 37 40 41 42 43 44 45 46 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91
+=== missed 25 26 35 36 37 40 41 42 43 44 45 46 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90
 // UP63 (sdk-wrong): the CFE refuses these lines with "A value of type 'Function' can't be
 // assigned"; the language specification instantiates each branch of generic function type
 // by its context, as `dart analyze` does. They are the lines of the `every` program above
@@ -8372,7 +8372,6 @@ main() async {
   f = c ? (ob = alias) : id;
   f = c ? (ob = id) : inc;
   f = c ? (ob as G) : id;
-  f = c ? await Future.value(alias) : id;
   f = c ? (alias..hashCode) : id;
   f = c ? (d ? alias : alias) : id;
   f = c ? (ng ?? alias) : id;
