@@ -140,9 +140,7 @@ pub(crate) fn suffixes(ctx: &Context) -> HashMap<VariableId, String> {
             continue;
         }
         let ty = super::members::variable_type(ctx, id);
-        let text = ctx
-            .layout_type_identity(ty)
-            .unwrap_or_else(|| ctx.table.format(ty, ctx.interner, ctx.program));
+        let text = ctx.type_identity_text(ty);
         all.insert(id, format!(".0t{:x}", super::closures::hash_name(&text)));
     }
     all

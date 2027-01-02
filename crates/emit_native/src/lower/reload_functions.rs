@@ -181,12 +181,11 @@ fn all_passed(ctx: &Context, fid: usize) -> Vec<usize> {
 /// result.
 fn identity(ctx: &Context, fid: usize, passed: &[usize]) -> i64 {
     let f = &ctx.program.functions[fid];
-    let text = |ty| {
-        ctx.layout_type_identity(ty)
-            .unwrap_or_else(|| ctx.table.format(ty, ctx.interner, ctx.program))
-    };
+    let text = |ty| ctx.type_identity_text(ty);
     let mut all = format!("{:?} {} {}", f.kind, f.static_, f.factory);
-    if let Some(on) = extended(ctx, fid) {
+    let member = !f.static_ || matches!(f.node, FunctionRef::Constructor { .. });
+    let of_type = f.class.filter(|_| member).and_then(|c| ctx.te.this.get(&c));
+    if let Some(on) = extended(ctx, fid).or(of_type.copied()) {
         write!(all, " on {}", text(on)).unwrap();
     }
     if let Some(data) = ctx.outline.functions.get(fid) {

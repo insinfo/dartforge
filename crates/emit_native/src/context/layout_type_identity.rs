@@ -8,21 +8,24 @@ use std::collections::{HashMap, HashSet};
 /// Encodes a resolved type, excluding alias spelling and transient arena IDs.
 /// Declaration resolvers must return unambiguous length-prefixed owner keys;
 /// unresolved declarations or excessive recursive structure return `None`.
-pub(super) fn encode(
+#[cfg(test)]
+fn encode(
     table: &TypeTable,
     ty: TypeId,
     class: &dyn Fn(ClassId) -> Option<String>,
     parameter: &dyn Fn(TypeParamId) -> Option<String>,
     name: &dyn Fn(SymbolId) -> String,
 ) -> Option<String> {
-    encode_with(table, ty, class, parameter, name, &HashMap::new()).map(|(text, _)| text)
+    encode_with(table, ty, &|t| t, class, parameter, name, &HashMap::new()).map(|(text, _)| text)
 }
 
 /// [`encode`] with the encoded types of some type parameters, and whether `ty` has one of
-/// them.
+/// them. `erase` gives a type without extension types: the values have that one, which
+/// another representation changes.
 fn encode_with(
     table: &TypeTable,
     ty: TypeId,
+    erase: &dyn Fn(TypeId) -> TypeId,
     class: &dyn Fn(ClassId) -> Option<String>,
     parameter: &dyn Fn(TypeParamId) -> Option<String>,
     name: &dyn Fn(SymbolId) -> String,
@@ -30,6 +33,7 @@ fn encode_with(
 ) -> Option<(String, bool)> {
     let mut encoder = Encoder {
         table,
+        erase,
         class,
         parameter,
         name,
@@ -51,6 +55,7 @@ pub(super) fn atom(text: &str) -> String {
 
 struct Encoder<'a> {
     table: &'a TypeTable,
+    erase: &'a dyn Fn(TypeId) -> TypeId,
     class: &'a dyn Fn(ClassId) -> Option<String>,
     parameter: &'a dyn Fn(TypeParamId) -> Option<String>,
     name: &'a dyn Fn(SymbolId) -> String,
@@ -117,7 +122,7 @@ impl Encoder<'_> {
             }
             _ => {}
         }
-        let ty = self.table.canonical(ty);
+        let ty = self.table.canonical((self.erase)(ty));
         // Named F-bounds use owner backreferences; other cycles are unproved.
         if self.active_types.len() >= 128 {
             return None;
@@ -241,13 +246,22 @@ impl Encoder<'_> {
 
 impl super::Context<'_> {
     pub(crate) fn layout_type_identity(&self, ty: TypeId) -> Option<String> {
-        encode(
+        encode_with(
             self.table,
             ty,
+            &|ty| self.erase(ty),
             &|class| self.layout_class_key(class),
             &|param| self.layout_parameter_key(param),
             &|name| self.symbol_name(name).to_owned(),
+            &HashMap::new(),
         )
+        .map(|(text, _)| text)
+    }
+
+    /// [`Self::layout_type_identity`], or the text of the type when it has none.
+    pub(crate) fn type_identity_text(&self, ty: TypeId) -> String {
+        let shown = || (self.table).format(self.erase(ty), self.interner, self.program);
+        self.layout_type_identity(ty).unwrap_or_else(shown)
     }
 
     /// The fields that `class` inherits with a type that the type arguments of its
@@ -258,6 +272,7 @@ impl super::Context<'_> {
             encode_with(
                 self.table,
                 ty,
+                &|ty| self.erase(ty),
                 &|class| self.layout_class_key(class),
                 &|param| self.layout_parameter_key(param),
                 &|name| self.symbol_name(name).to_owned(),
@@ -265,7 +280,7 @@ impl super::Context<'_> {
             )
         };
         let shown = |ty| {
-            let text = self.table.format(ty, self.interner, self.program);
+            let text = (self.table).format(self.erase(ty), self.interner, self.program);
             format!("?{}", atom(&text))
         };
         // The arguments of each class above, in terms of the parameters of `class`. A mixin

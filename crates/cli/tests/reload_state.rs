@@ -955,6 +955,25 @@ fn cli_old_code_uses_the_super_members_of_the_new_text() {
     );
 }
 
+/// The extension types of a closure of the first version have another representation in the
+/// text of today. What the closure passes, and what it gets back, is not of the type that
+/// the other side knows, and the call throws a `TypeError`. The members of the extension
+/// type run the body that they had, each side goes on with its value of a variable, and a
+/// type with the same representation is the same type (`number`).
+#[test]
+fn cli_an_extension_type_with_another_representation_is_another_type() {
+    check_live_versions(
+        "erased",
+        &[
+            "v1 f 1, g 1 1, first 1, box 1, made 1, twice 11, shown shown 1, kept 1, many 1, \
+             number number 1; 1 1 1 1 1 1 11 shown 1 1 1",
+            "v2 f TypeError, g TypeError, first TypeError, box TypeError, made TypeError, \
+             twice 11, shown TypeError, kept 1, many 1, number number2 1; \
+             a a 1 a [1] a aa shown a a a",
+        ],
+    );
+}
+
 /// As `cli_old_code_uses_the_super_members_of_the_new_text`, in an enum, in a mixin that a
 /// class has twice, where each application has its own superclass and its own fields, and in
 /// a mixin whose superclass takes less than the `on` type does.
