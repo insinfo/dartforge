@@ -1048,6 +1048,17 @@ fn reads_an_object(inf: &BodyInferrer<'_>, cx: &Body, e: ExprId) -> Option<bool>
     (!static_).then_some(of_class)
 }
 
+/// Takes back what [`record_called_values`] recorded of the call `e`.
+fn forget_called_values(inf: &mut BodyInferrer<'_>, cx: &Body, e: ExprId) {
+    let recorded = &mut inf.body_types.units[cx.unit.0 as usize];
+    if !recorded.called_values.is_empty() {
+        recorded.called_values.remove(&e);
+    }
+    if !recorded.called_types.is_empty() {
+        recorded.called_types.remove(&e);
+    }
+}
+
 /// Records the values that the call `e` goes through, for a backend
 /// ([`crate::resolved::UnitBodyTypes::called_values`]).
 fn record_called_values(
@@ -1059,25 +1070,26 @@ fn record_called_values(
     if !inf.table.for_compile {
         return;
     }
+    forget_called_values(inf, cx, e);
     let last = (values.iter()).rposition(|v| v.is_class_getter(inf.program));
     let after_arguments = match last {
         Some(last) => Some(last + 1),
         None => (reads_an_object(inf, cx, e) == Some(true)).then_some(0),
     };
-    // One getter of a value that is there before the arguments needs no entry.
+    // One getter of a value that is there before the arguments needs only the type.
     let needed = after_arguments.is_some() || values.len() != 2 || values[1].call.is_some();
-    let recorded = &mut inf.body_types.units[cx.unit.0 as usize].called_values;
+    let recorded = &mut inf.body_types.units[cx.unit.0 as usize];
     if needed {
         let values = values.into_boxed_slice();
-        recorded.insert(
+        recorded.called_values.insert(
             e,
             CalledValues {
                 values,
                 after_arguments,
             },
         );
-    } else if !recorded.is_empty() {
-        recorded.remove(&e);
+    } else {
+        recorded.called_types.insert(e, values[1].ty);
     }
 }
 
@@ -1177,10 +1189,7 @@ fn invoke_value(
     // The arity target only applies if the invocation actually happens.
     let tgt = inf.arity_target.take();
     // A closure body may be inferred more than once.
-    let recorded = &mut inf.body_types.units[cx.unit.0 as usize].called_values;
-    if !recorded.is_empty() {
-        recorded.remove(&e);
-    }
+    forget_called_values(inf, cx, e);
     if let ExprKind::Call { target, .. } = &inf.program.unit(cx.unit).ast.expr(e).kind {
         let tgt = *target;
         if !matches!(

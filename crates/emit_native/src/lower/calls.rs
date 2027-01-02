@@ -25,13 +25,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     ) -> Operand {
         let saved = self.armed_tuple.take();
         // The type of the called value, for the typed closure call; saved and
-        // restored like the tuple (calls nested in the arguments).
-        let saved_type = std::mem::replace(
-            &mut self.callee_type,
-            self.ctx.get_type(self.unit_id, *target),
-        );
+        // restored like the tuple (calls nested in the arguments). In `value(…)` with a
+        // getter `call` it is the one of what the getter gives: an extension type over a
+        // function has here the type of that function.
+        let given = self.ctx.bodies.units[self.unit_id.0 as usize]
+            .called_types
+            .get(&expr_id)
+            .map(|&t| self.ctx.erase(t));
+        let called = given.or_else(|| self.ctx.get_type(self.unit_id, *target));
+        let saved_type = std::mem::replace(&mut self.callee_type, called);
         let saved_call = self.current_call.replace(expr_id);
-        let shape_proved = self.call_shape_proved(ast, *target, arguments);
+        let shape_proved = given.is_none() && self.call_shape_proved(ast, *target, arguments);
         let saved_shape = std::mem::replace(&mut self.callee_shape_proved, shape_proved);
         let r = self.lower_call_internal(ast, expr_id, expr, target, arguments);
         self.armed_tuple = saved;

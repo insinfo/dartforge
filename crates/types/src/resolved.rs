@@ -313,6 +313,10 @@ pub struct UnitBodyTypes {
     /// type of `value` are enough for a backend: the getter is of an extension or of an
     /// extension type, and gives a value called as it is.
     pub called_values: std::collections::HashMap<ast::ExprId, CalledValues>,
+    /// The type of what `value(…)` calls when the `call` of `value` is a getter and the
+    /// call has no entry in [`Self::called_values`]: that of what the getter gives, which
+    /// is not the one of `value`.
+    pub called_types: std::collections::HashMap<ast::ExprId, TypeId>,
     /// The type of the parameter that receives each argument (the
     /// `staticParameterElement.type`), by the argument expression (the value of
     /// a named argument): that of the already instantiated invoked type. Of an
@@ -438,6 +442,7 @@ impl UnitBodyTypes {
             implicit_call_instantiations: std::collections::HashMap::new(),
             written_functions: std::collections::HashMap::new(),
             called_values: std::collections::HashMap::new(),
+            called_types: std::collections::HashMap::new(),
             parameter_types: std::collections::HashMap::new(),
             write_types: std::collections::HashMap::new(),
             index_write_types: std::collections::HashMap::new(),
@@ -486,6 +491,7 @@ impl UnitBodyTypes {
             && self.implicit_call_instantiations.is_empty()
             && self.written_functions.is_empty()
             && self.called_values.is_empty()
+            && self.called_types.is_empty()
             && self.parameter_types.is_empty()
             && self.write_types.is_empty()
             && self.index_write_types.is_empty()
