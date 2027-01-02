@@ -1715,6 +1715,9 @@ pub fn require_supported_sdk(sdk: &dartforge_elements::sdk::SdkLayout) -> Result
 /// * a method taken with `super` has the type and the default type arguments of the
 ///   superclass's, and not those of the one that the class of the object has (JS392; the
 ///   production profile patches `operations.dart`).
+/// * each mutator of a constant set or map throws, also one that would change
+///   nothing, and before it calls a function (JS405; the production profile patches
+///   `linked_hash_set.dart` and `linked_hash_map.dart`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -2180,6 +2183,52 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
         (
             "async._awaitOnObject = function _awaitOnObject(object, bodyFunction) {\n",
             "async._awaitOnObject = function _awaitOnObject(object, bodyFunction, completer) {\n",
+        ),
+        // JS405 (see `sdk_patches`): a set of Dart has no symbols for these, a map has.
+        (
+            r#"  remove(value) {
+    return dart.throw(_js_helper.ImmutableSet._unsupported());
+  }
+"#,
+            r#"  remove(value) {
+    return dart.throw(_js_helper.ImmutableSet._unsupported());
+  }
+  removeAll(elements) {
+    return dart.throw(_js_helper.ImmutableSet._unsupported());
+  }
+  retainAll(elements) {
+    return dart.throw(_js_helper.ImmutableSet._unsupported());
+  }
+  removeWhere(test) {
+    return dart.throw(_js_helper.ImmutableSet._unsupported());
+  }
+  retainWhere(test) {
+    return dart.throw(_js_helper.ImmutableSet._unsupported());
+  }
+"#,
+        ),
+        (
+            r#"  remove(key) {
+    return dart.throw(_js_helper.ImmutableMap._unsupported());
+  }
+"#,
+            r#"  remove(key) {
+    return dart.throw(_js_helper.ImmutableMap._unsupported());
+  }
+  update(key, update, opts) {
+    return dart.throw(_js_helper.ImmutableMap._unsupported());
+  }
+  updateAll(update) {
+    return dart.throw(_js_helper.ImmutableMap._unsupported());
+  }
+  removeWhere(test) {
+    return dart.throw(_js_helper.ImmutableMap._unsupported());
+  }
+"#,
+        ),
+        (
+            "dart.defineExtensionMethods(_js_helper.ImmutableMap, [\n",
+            "dart.defineExtensionMethods(_js_helper.ImmutableMap, [\n  'update',\n  'updateAll',\n  'removeWhere',\n",
         ),
         (
             "dart.constants = new Map();\n",

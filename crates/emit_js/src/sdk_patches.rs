@@ -3255,6 +3255,22 @@ _oddKey(table, key) => JS('', r'''((t, k) => {
         "    return JS('', '#.has(#) ? # : null', _map, key, key);\n",
         "    return JS('', r'#.has(#) ? (# === 0 ? (#.$negativeZero === true ? -0 : 0) : #) : null',\n        _map, key, key, _map, key);\n",
     ),
+    // Each mutator of a constant set or map throws, as in dart2js and on the VM. Those
+    // that these two classes do not override run the code of a set or map that can
+    // change: `removeWhere` that finds nothing returned, and `update` called its callback,
+    // or threw that the key is not there (JS405).
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_set.dart",
+        "  bool remove(Object? value) => throw _unsupported();\n",
+        "  bool remove(Object? value) => throw _unsupported();\n  void removeAll(Iterable<Object?> elements) => throw _unsupported();\n  void retainAll(Iterable<Object?> elements) => throw _unsupported();\n  void removeWhere(bool test(E element)) => throw _unsupported();\n  void retainWhere(bool test(E element)) => throw _unsupported();\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_map.dart",
+        "  V? remove(Object? key) => throw _unsupported();\n",
+        "  V? remove(Object? key) => throw _unsupported();\n  V update(K key, V update(V value), {V Function()? ifAbsent}) => throw _unsupported();\n  void updateAll(V update(K key, V value)) => throw _unsupported();\n  void removeWhere(bool test(K key, V value)) => throw _unsupported();\n",
+    ),
     // `gbind` (the instantiation of a generic function, `f<int>`): the
     // wrapper of one type argument passes it and the arguments as written,
     // instead of a rest array, a `concat` and an `apply` on every call. The
