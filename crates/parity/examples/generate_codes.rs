@@ -485,6 +485,19 @@ const SUPPLEMENT_3_13: &[SupplementalCode] = &[
     ),
 ];
 
+/// Codes that analyzer 3.14.5 has and the two before do not (`diagnostic.g.dart`),
+/// reported only with an SDK 3.14 or newer.
+const SUPPLEMENT_3_14: &[SupplementalCode] = &[(
+    "CompileTimeErrorCode",
+    "compile_time_error",
+    "JS_INTEROP_EXTENSION_CONSTRUCTOR_JS_ANNOTATION_HAS_NO_EFFECT",
+    "js_interop_extension_constructor_js_annotation_has_no_effect",
+    "CompileTimeErrorCode.JS_INTEROP_EXTENSION_CONSTRUCTOR_JS_ANNOTATION_HAS_NO_EFFECT",
+    "The '@JS' annotation on an extension type constructor has no effect and is disallowed.",
+    "Try removing the '@JS' annotation from the constructor, and putting it on the extension type to rename non-object literal constructors.",
+    "COMPILE_TIME_ERROR",
+)];
+
 /// How a 6.11 code is reported when the file's reference is analyzer 3.13.4
 /// (docs/ANALYZER-ESPECIFICACAO.md, T2 §3). The emitter passes the arguments
 /// of the 3.6 template and, after them, the ones only 3.13 uses; the third
@@ -956,7 +969,8 @@ fn main() {
             all.push((e, module, ty.clone(), sev.clone()));
         }
     }
-    for (class, module, constant, name, unique, message, correction, ty) in SUPPLEMENT_3_13 {
+    let supplements = SUPPLEMENT_3_13.iter().chain(SUPPLEMENT_3_14);
+    for (class, module, constant, name, unique, message, correction, ty) in supplements {
         let e = Entry {
             class: class.to_string(),
             constant: constant.to_string(),
@@ -972,6 +986,11 @@ fn main() {
         summary,
         "3.13.4 supplement (new codes and new shapes of 6.11 codes): {}",
         SUPPLEMENT_3_13.len()
+    );
+    let _ = writeln!(
+        summary,
+        "3.14.5 supplement (new codes): {}",
+        SUPPLEMENT_3_14.len()
     );
     // The variants: unique names become indices; the sort is stable, and the
     // order of the rows of one code is the table's.

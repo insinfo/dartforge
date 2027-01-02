@@ -529,7 +529,8 @@ mod tests {
     /// mixins and extensions), 4 `CompileTimeErrorCode` for dot shorthands
     /// (including the one for type arguments on the constructor), the 10 codes
     /// only 3.13.4 has (5, 3 and 2 `WarningCode`) and the 14 new shapes of
-    /// 6.11 codes (12, 1 and 1).
+    /// 6.11 codes (12, 1 and 1). Then the 3.14.5 supplement (`SUPPLEMENT_3_14`), one
+    /// `CompileTimeErrorCode`.
     #[test]
     fn table_has_the_counts_of_analyzer_6_11_and_the_supplement() {
         let count = |prefix: &str| {
@@ -537,7 +538,7 @@ mod tests {
                 .filter(|c| c.info().unique.starts_with(prefix))
                 .count()
         };
-        assert_eq!(count("CompileTimeErrorCode."), 542 + 4 + 4 + 5 + 12);
+        assert_eq!(count("CompileTimeErrorCode."), 542 + 4 + 4 + 5 + 12 + 1);
         assert_eq!(count("StaticWarningCode."), 7);
         assert_eq!(count("WarningCode."), 144 + 2 + 1);
         assert_eq!(count("ParserErrorCode."), 265 + 6 + 3 + 1);

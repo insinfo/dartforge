@@ -542,3 +542,8 @@ part_of_unnamed_library
 # `dart analyze` 3.14.5 says it (a language 3.6 annotation as 3.6.2).
 const_deferred_class
 invalid_annotation_from_deferred_library
+
+# 2027-01-01: the same errors, places and texts as `dart analyze` 3.14.5 in the 60
+# programs of `crates/parity/tests/js_interop_annotation.rs` (FE84). It is not
+# reported with an SDK before 3.14.
+js_interop_extension_constructor_js_annotation_has_no_effect

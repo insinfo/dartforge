@@ -9,12 +9,13 @@
 // ScannerErrorCode: 12
 // TodoCode: 4
 // 3.13.4 supplement (new codes and new shapes of 6.11 codes): 39
+// 3.14.5 supplement (new codes): 1
 // 3.13.4 variants: 20
 #![allow(missing_docs)]
 
 use crate::{Code, CodeInfo, ErrorType, Severity, Variant313};
 
-pub(crate) static TABLE: [CodeInfo; 1069] = [
+pub(crate) static TABLE: [CodeInfo; 1070] = [
     CodeInfo {
         name: "abstract_field_initializer",
         unique: "CompileTimeErrorCode.ABSTRACT_FIELD_CONSTRUCTOR_INITIALIZER",
@@ -10102,9 +10103,20 @@ pub(crate) static TABLE: [CodeInfo; 1069] = [
         severity: Severity::Error,
         documented: false,
     },
+    CodeInfo {
+        name: "js_interop_extension_constructor_js_annotation_has_no_effect",
+        unique: "CompileTimeErrorCode.JS_INTEROP_EXTENSION_CONSTRUCTOR_JS_ANNOTATION_HAS_NO_EFFECT",
+        message: "The '@JS' annotation on an extension type constructor has no effect and is disallowed.",
+        correction: Some(
+            "Try removing the '@JS' annotation from the constructor, and putting it on the extension type to rename non-object literal constructors.",
+        ),
+        error_type: ErrorType::CompileTimeError,
+        severity: Severity::Error,
+        documented: false,
+    },
 ];
 
-pub(crate) static BY_UNIQUE: [(&str, u16); 1069] = [
+pub(crate) static BY_UNIQUE: [(&str, u16); 1070] = [
     (
         "CompileTimeErrorCode.ABSTRACT_FIELD_CONSTRUCTOR_INITIALIZER",
         0,
@@ -10818,6 +10830,10 @@ pub(crate) static BY_UNIQUE: [(&str, u16); 1069] = [
     (
         "CompileTimeErrorCode.INVOCATION_OF_NON_FUNCTION_EXPRESSION",
         280,
+    ),
+    (
+        "CompileTimeErrorCode.JS_INTEROP_EXTENSION_CONSTRUCTOR_JS_ANNOTATION_HAS_NO_EFFECT",
+        1069,
     ),
     ("CompileTimeErrorCode.LABEL_IN_OUTER_SCOPE", 281),
     ("CompileTimeErrorCode.LABEL_UNDEFINED", 282),
@@ -12866,6 +12882,7 @@ pub mod modules {
         pub const WRONG_NUMBER_OF_TYPE_ARGUMENTS_FUNCTION_3_13: Code = Code(1065);
         pub const AMBIGUOUS_EXTENSION_MEMBER_ACCESS_TWO: Code = Code(1066);
         pub const DEFERRED_IMPORT_OF_EXTENSION_3_13: Code = Code(1067);
+        pub const JS_INTEROP_EXTENSION_CONSTRUCTOR_JS_ANNOTATION_HAS_NO_EFFECT: Code = Code(1069);
     }
     /// `StaticWarningCode`.
     pub mod static_warning {

@@ -35,6 +35,7 @@ pub mod hierarchy;
 pub mod inference;
 pub mod inheritance;
 pub mod js_export;
+pub mod js_interop_verifier;
 pub mod ops;
 pub mod optimization_annotations;
 pub mod override_checks;

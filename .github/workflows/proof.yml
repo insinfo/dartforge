@@ -196,9 +196,10 @@ jobs:
         run: |
           lib=${DARTFORGE_DART_SDK_3_14:?}/lib; bad=0
           DARTFORGE_SDK_LIB_3_14=$lib cargo test --locked --release --no-fail-fast -p dartforge-emit-js --lib --test rejection -- 3_14 --nocapture > tests-3.14.txt 2>&1 || bad=1
+          DARTFORGE_SDK_LIB_3_14=$lib cargo test --locked --release -p dartforge-parity --test js_interop_annotation -- 3_14 --nocapture >> tests-3.14.txt 2>&1 || bad=1
           cat tests-3.14.txt
           if grep 'test skipped' tests-3.14.txt; then bad=1; fi
-          ran=$(grep -c '^test .*3_14' tests-3.14.txt || true); [ "$ran" -ge 3 ] || { echo "::error::$ran tests of 3.14"; bad=1; }
+          ran=$(grep -c '^test .*3_14' tests-3.14.txt || true); [ "$ran" -ge 4 ] || { echo "::error::$ran tests of 3.14"; bad=1; }
           DARTFORGE_ANY_SDK=1 DARTFORGE_DART_SDK=$DARTFORGE_DART_SDK_3_14 DART_SDK=$DARTFORGE_DART_SDK_3_14 DARTFORGE_SDK_LIB=$lib \
             cargo test --locked --release -p dartforge-emit-js --test changed_sdk -- --nocapture || bad=1
           exit $bad

@@ -206,16 +206,9 @@ fn the_representation(
     Some(t)
 }
 
-pub fn verify(
-    program: &Program,
-    interner: &Interner,
-    table: &mut TypeTable,
-    core: &CoreTypes,
-    outline: &OutlineTypes,
-    lib: LibraryId,
-) -> Vec<(UnitId, Diagnostic)> {
-    let mut output = Vec::new();
-    let types: Vec<ClassId> = program
+/// The extension types of the program, without the augmentations.
+fn declared(program: &Program) -> Vec<ClassId> {
+    program
         .classes
         .iter()
         .enumerate()
@@ -226,14 +219,17 @@ pub fn verify(
                     .is_some_and(|d| !program.unit(d.unit).ast.decl(d.decl).augment)
         })
         .map(|(i, _)| ClassId(i as u32))
-        .collect();
-    if !types.iter().any(|&t| program.class(t).library == lib) {
-        return output;
-    }
-    // The representation graph and the `implements` graph (only non-nullable
-    // extension types: the others leave the element's `interfaces`).
-    let mut deps_rep: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
-    let mut deps_impl: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
+        .collect()
+}
+
+/// The extension types whose representation depends on itself.
+pub(crate) fn representation_cycles(
+    program: &Program,
+    table: &TypeTable,
+    outline: &OutlineTypes,
+) -> HashSet<ClassId> {
+    let types = declared(program);
+    let mut deps: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
     for &t in &types {
         let mut v = Vec::new();
         if let Some(rep) = program.class(t).representation
@@ -241,7 +237,28 @@ pub fn verify(
         {
             cited(table, r, &mut v, 0);
         }
-        deps_rep.insert(t, v);
+        deps.insert(t, v);
+    }
+    in_cycle(&types, &deps)
+}
+
+pub fn verify(
+    program: &Program,
+    interner: &Interner,
+    table: &mut TypeTable,
+    core: &CoreTypes,
+    outline: &OutlineTypes,
+    lib: LibraryId,
+) -> Vec<(UnitId, Diagnostic)> {
+    let mut output = Vec::new();
+    let types = declared(program);
+    if !types.iter().any(|&t| program.class(t).library == lib) {
+        return output;
+    }
+    // The `implements` graph (only non-nullable extension types: the others leave
+    // the element's `interfaces`).
+    let mut deps_impl: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
+    for &t in &types {
         let interfaces = outline.classes[t.0 as usize].interfaces.clone();
         let mut w = Vec::new();
         for i in interfaces.iter() {
@@ -256,7 +273,7 @@ pub fn verify(
         }
         deps_impl.insert(t, w);
     }
-    let rep_in_cycle = in_cycle(&types, &deps_rep);
+    let rep_in_cycle = representation_cycles(program, table, outline);
     let impl_in_cycle = in_cycle(&types, &deps_impl);
     let empty: [&str; 0] = [];
     let mut inheritance = InheritanceManager::default();

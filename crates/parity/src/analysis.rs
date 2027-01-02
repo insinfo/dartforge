@@ -1342,7 +1342,8 @@ pub mod phase {
     pub const CONSTANT_VERIFIER: u16 = 51;
     pub const INHERITANCE_OVERRIDE: u16 = 52;
     pub const ERROR_VERIFIER: u16 = 53;
-    pub const FFI_VERIFIER: u16 = 54;
+    pub const JS_INTEROP_VERIFIER: u16 = 54;
+    pub const FFI_VERIFIER: u16 = 55;
     pub const MEMBER_DUPLICATE_DEFINITION: u16 = 61;
     pub const CONSTRUCTOR_FIELDS: u16 = 62;
     pub const UNICODE_TEXT: u16 = 71;
@@ -3047,6 +3048,7 @@ impl Engine {
         }
         // Invalid overrides, in the classes where the `verify()` of the
         // `InheritanceOverrideVerifier` gets to check them.
+        let mut interop_types = None;
         for lib in &own_libs {
             let classes =
                 dartforge_analysis::clauses::inheritance_verifier_proceeds(program, *lib, interner);
@@ -3178,6 +3180,19 @@ impl Engine {
                     program, interner, table, core, outline, *lib,
                 ),
             ));
+            if dartforge_types::js_interop_verifier::applies(self.sdk.version) {
+                attributed.extend(with_phase(
+                    phase::JS_INTEROP_VERIFIER,
+                    dartforge_types::js_interop_verifier::verify(
+                        program,
+                        interner,
+                        table,
+                        outline,
+                        *lib,
+                        &mut interop_types,
+                    ),
+                ));
+            }
             // NEW PHASES (INFRA step 6): `OverrideVerifier`.
             attributed.extend(with_phase(
                 phase::OVERRIDE_VERIFIER,
