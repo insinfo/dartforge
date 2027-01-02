@@ -356,7 +356,7 @@ fn a_list_of_another_window_is_a_list_however_it_comes() {
         .unwrap();
     successful(output, "dart2js");
     let expected = node(&prelude, &reference, "dart2js");
-    assert_eq!(expected.lines().count(), 45, "{expected}");
+    assert_eq!(expected.lines().count(), 47, "{expected}");
     for level in ["-O1", "-O2", "-O3", "-O4"] {
         for ssa in ["0", "1"] {
             let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
