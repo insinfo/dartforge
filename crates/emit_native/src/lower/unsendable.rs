@@ -163,11 +163,18 @@ fn has_hash_code_of_the_program(ctx: &Context, c: ClassId) -> bool {
     })
 }
 
-/// `c` is the class `name` of the SDK library `uri` or extends it.
-fn extends(ctx: &Context, c: ClassId, uri: &str, name: &str) -> bool {
+/// `c` is the class `name` of the SDK library `uri` or extends it. A mixin over one class
+/// extends that class, as in the official compilers.
+pub(super) fn extends(ctx: &Context, c: ClassId, uri: &str, name: &str) -> bool {
     std::iter::successors(Some(c), |c| {
-        ctx.program.classes[c.0 as usize].supertype_class
+        let class = &ctx.program.classes[c.0 as usize];
+        class.supertype_class.or(match class.on_classes[..] {
+            [on] => Some(on),
+            _ => None,
+        })
     })
+    // The length of a chain without a cycle, which the front end refuses.
+    .take(ctx.program.classes.len())
     .any(|c| {
         let class = &ctx.program.classes[c.0 as usize];
         let library = ctx.program.library(class.library);

@@ -1570,7 +1570,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let name = self.ctx.program.variables[vid.0 as usize].name;
         // With the type of a function it is a getter that calls it.
         if matches!(self.ctx.table.get(native.native_type), T::Function { .. }) {
-            let v = self.call_native_function(native, name, &[], span);
+            let v = self.call_native_function(native, name, &[], &[], span);
             let declared = super::members::variable_type(self.ctx, vid);
             return Some(match self.ctx.to_hir_type(declared) {
                 Type::Void => Operand::Constant(Constant::Null),
@@ -1778,8 +1778,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             None => args,
         };
+        let fields = self.native_field_arguments(fid, this.is_some());
         let dart_ret = self.return_repr(fid);
-        let r = self.call_native_function(native, name, args, span);
+        let r = self.call_native_function(native, name, args, &fields, span);
         Some(if dart_ret == Type::Void {
             Operand::Constant(Constant::Null)
         } else {
@@ -1787,14 +1788,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         })
     }
 
-    /// The call of the native function of the declaration `name` with `args`. The
-    /// front end has already compared its signature with the declaration
-    /// (`dartforge_types::phase_ffi`).
+    /// The call of the native function of the declaration `name` with `args`; those of
+    /// `fields` ([`Self::native_field_arguments`]) give their native field where the
+    /// function takes a pointer. The front end has already compared its signature with the
+    /// declaration (`dartforge_types::phase_ffi`).
     fn call_native_function(
         &mut self,
         native: &NativeAnnotation,
         name: dartforge_intern::SymbolId,
         args: &[Operand],
+        fields: &[bool],
         span: dartforge_diagnostics::Span,
     ) -> Operand {
         let Some(types) = NativeTypes::of_program(self.ctx) else {
@@ -1810,9 +1813,88 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 span,
             );
         }
+        // The arguments were all evaluated. An object without a value in its native field
+        // ends the call here: the symbol is not looked up.
+        let wrappers: Vec<Operand> = (args.iter().zip(fields).zip(&signature.params))
+            .filter(|((_, field), t)| **field && matches!(t, NativeType::Prim(CType::Ptr)))
+            .map(|((v, _), _)| v.clone())
+            .collect();
+        for object in &wrappers {
+            self.require_native_field(object);
+        }
         let symbol = native_symbol(self.ctx, native, name);
         let target = self.symbol_address(&symbol);
-        self.signature_native_call(target, args, &signature, None)
+        let r = self.signature_native_call(target, args, &signature, None);
+        // The field may point to what the object owns: it lives until the function returns.
+        for object in wrappers {
+            self.fence_value(object);
+        }
+        r
+    }
+
+    /// Of each argument of the `@Native` function `fid`, whether it is an object with a
+    /// native field by its declared type: `NativeFieldWrapperClass1` or a class below it.
+    /// With `this` the first one is the object of a method, or that of an extension.
+    fn native_field_arguments(&self, fid: usize, this: bool) -> Vec<bool> {
+        let function = &self.ctx.program.functions[fid];
+        let wrapper = |t: TypeId| match self.ctx.table.get(t) {
+            T::Interface { class, .. } => self.has_native_field(*class),
+            _ => false,
+        };
+        let object = this.then(|| match function.extension {
+            Some(e) => wrapper(self.ctx.outline.extensions[e.0 as usize].on),
+            None => function.class.is_some_and(|c| self.has_native_field(c)),
+        });
+        let parameters = self.ctx.outline.functions[fid].parameters.iter();
+        (object.into_iter())
+            .chain(parameters.map(|p| wrapper(p.ty)))
+            .collect()
+    }
+
+    /// `c` is `NativeFieldWrapperClass1` of `dart:nativewrappers` or a class below it.
+    fn has_native_field(&self, c: ClassId) -> bool {
+        let name = "NativeFieldWrapperClass1";
+        super::unsendable::extends(self.ctx, c, "dart:nativewrappers", name)
+    }
+
+    /// Throws the `NoSuchMethodError` of the official compilers where `object` has no value
+    /// in its native field: a class of the program, whose field nothing writes. That of an
+    /// object of `dart:io` (a `SecurityContext`, a zlib filter) has the pointer.
+    fn require_native_field(&mut self, object: &Operand) {
+        let none = self.new_block();
+        let given = self.new_block();
+        let present = self.new_block();
+        let is_null = self.is_null_value(object);
+        self.terminate(Terminator::CondBranch {
+            cond: is_null,
+            then_block: none,
+            else_block: given,
+        });
+        self.set_block(given);
+        let object = self.coerce(object.clone(), Type::Ref);
+        let field = self.emit_call_with_check(
+            Instruction::CallRuntime {
+                name: "dartforge_ffi_pointer_address".to_string(),
+                args: vec![(object, Type::Ref)],
+                ret_ty: Type::I64,
+            },
+            Type::I64,
+        );
+        let empty = self.emit(
+            Instruction::ICmp(ICmpOp::Eq, field, Operand::Constant(Constant::Int(0))),
+            Type::I1,
+        );
+        self.terminate(Terminator::CondBranch {
+            cond: empty,
+            then_block: none,
+            else_block: present,
+        });
+        self.set_block(none);
+        let null = Operand::Constant(Constant::Null);
+        let access = super::sdk_source::AccessKind::Call;
+        self.call_by_name(null, access, "_getNativeField", &[]);
+        self.terminate(Terminator::Branch(present));
+        self.set_block(present);
     }
 
     /// The getter or setter `fid` of native data (`@Native<Int32>() external int

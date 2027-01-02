@@ -62,7 +62,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// `cur == null`; a scalar (a non-nullable `int`, `double` or `bool`) is
     /// never null, whatever its bits.
-    fn is_null_value(&mut self, cur: &Operand) -> Operand {
+    pub(super) fn is_null_value(&mut self, cur: &Operand) -> Operand {
         if self.operand_type(cur) != Type::Ref {
             return self.emit(Instruction::Const(Constant::Bool(false)), Type::I1);
         }

@@ -1235,7 +1235,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// The object `value` lives up to here: a use without code.
-    fn fence_value(&mut self, value: Operand) {
+    pub(super) fn fence_value(&mut self, value: Operand) {
         self.emit(
             Instruction::CallRuntime {
                 name: crate::optimize::arc::KEEP_ALIVE.to_string(),
