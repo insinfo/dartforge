@@ -187,8 +187,17 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP214 | dartdevc | programa válido lança | chamar um campo ou *getter* cujo tipo é um parâmetro de tipo com uma classe que tem `call` no limite: `greeter()`, com `G extends Greeter`, vira uma chamada de função do JavaScript sobre o objeto, e dá `TypeError` | continua no 3.14.5 | não buscado |
 | UP215 | dartdevc | programa válido termina com erro | lançar, ou receber num `await`, um objeto do JavaScript que não aceita propriedade nova (`Object.freeze`, `Object.seal`, um `Proxy`): o `catch` recebe outro erro, e depois do `await` a função não continua | continua no 3.14.5 | não buscado |
 | UP217 | dartdevc | resultado errado sem aviso | um `LinkedHashSet` ou `LinkedHashMap` com `equals` e `hashCode` próprios junta `-0.0` e `0.0` mesmo quando a igualdade os separa, e guarda `0.0` quando ela os junta | continua no 3.14.5 | talvez relacionada: [#65054](https://github.com/dart-lang/sdk/issues/65054), aberta |
-| UP231 | Compilador comum (CFE) | resultado errado sem aviso | em `E(x)?.m`, `E(x).m = v` e `E(x).m += v`, com `E` uma extensão, `x` é inferido sem o tipo estendido como contexto: `E(cast(null))?.d` escreve `null` em vez de lançar `TypeError` | corrigido no 3.14.5 | não buscado |
 | UP220 | dart2js `-O3`, `-O4` | programa válido derruba o compilador | uma função local genérica com a variável de tipo da função de fora no limite, `S extends T`: "Internal Error: Runtime type information not available for type_variable_local" | continua no 3.14.5 | não buscado |
+| UP221 | dartdevc | programa válido derruba o compilador | um método genérico herdado, que uma interface torna `covariant` num parâmetro cujo tipo usa a variável de tipo do método (`List<T> rest`): "Type parameter … was not found in the unbound parameters" | continua no 3.14.5 | não buscado |
+| UP222 | dartdevc | resultado errado sem aviso | o método de um *mixin*, com um tipo mais estreito que o do parâmetro `covariant` da superclasse, não confere o argumento, nem por `super` | continua no 3.14.5 | não buscado |
+| UP223 | dartdevc | parada de programa válido | `o == null` lança `TypeError` quando a classe herda o `==` e só uma interface o torna `covariant` | continua no 3.14.5 | não buscado |
+| UP224 | dartdevc | resultado errado sem aviso | o método tirado com `super.m` tem o tipo do `m` da classe do objeto, e não o da superclasse: o `is` responde errado, e a chamada dinâmica aceita um argumento de outro tipo | continua no 3.14.5 | não buscado |
+| UP225 | dartdevc | resultado errado sem aviso | numa chamada dinâmica que um método genérico recusa, o `noSuchMethod` recebe argumentos de tipo que ninguém escreveu | continua no 3.14.5 | não buscado |
+| UP226 | dartdevc e compilador comum (CFE) | parada de programa que o compilador aceita | `o.g(1)`, com `g` de uma classe cujo `call` é um *getter* de tipo `dynamic` ou `Function`: o dartdevc chama o objeto, e não o que o *getter* dá. O `dart analyze` recusa a chamada | continua no 3.14.5 | não buscado |
+| UP227 | dartdevc | resultado errado sem aviso | `super.m == m` dá `false` num objeto de uma classe com *mixin*, abaixo da que tem os dois | só no 3.14.5 (o 3.6.2 está certo) | não buscado |
+| UP228 | dartdevc | resultado errado sem aviso | num *mixin* sobre uma classe do SDK, `super.add(x)` passa por cima do `add` de um *mixin* que não é do SDK e chega ao da superclasse | corrigido no 3.14.5 | não buscado |
+| UP229 | analyzer | programa válido derruba o analisador, ou é recusado | um método herdado de uma classe genérica que só uma interface torna `covariant`: "Internal error" no 3.6.2; no 3.14.5, recusado quando o método também é genérico | em parte no 3.14.5 | não buscado |
+| UP231 | Compilador comum (CFE) | resultado errado sem aviso | em `E(x)?.m`, `E(x).m = v` e `E(x).m += v`, com `E` uma extensão, `x` é inferido sem o tipo estendido como contexto: `E(cast(null))?.d` escreve `null` em vez de lançar `TypeError` | corrigido no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3709,6 +3718,289 @@ void main() => print(outer(1));
 - **Notes:** these levels omit the implicit checks, and the type argument of `inner` still needs `T`.
 - *Origem:* variante de `corpus/js/1346`, 02/01/2027.
 
+### UP221
+
+**dartdevc: the compiler stops when an interface makes covariant a parameter whose type has the type variable of the method**
+
+```dart
+class Base {
+  void add<T>(T first, List<T> rest) => print('$first $rest');
+}
+
+abstract class Loose {
+  void add<T>(T first, covariant Object? rest);
+}
+
+class Both extends Base implements Loose {}
+
+void main() {
+  final Loose both = Both();
+  both.add<int>(1, [2]);
+  try {
+    both.add<int>(1, 'text');
+  } on TypeError {
+    print('TypeError');
+  }
+}
+```
+
+- **Expected:** `1 [2]` and `TypeError`, as `dart run` and `dart compile js`, 3.6.2 and 3.14.5, print.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 end with "Unsupported operation: Type parameter StructuralParameterType(T%) was not found in the unbound parameters []".
+- **Notes:** with `List<int> rest` in `Base` the program compiles and is right. `_emitCovarianceCheckStub` (`pkg/dev_compiler/lib/src/kernel/compiler.dart`) takes the types to check from `computeThisFunctionType`, which has type variables of its own, and does not put those of the method that it writes in their place.
+- *Origem:* `corpus/js/1302_covariance_over_an_implementation_of_the_sdk`, `corpus/js/1312_type_arguments_in_a_covariance_check`, 02/01/2027.
+
+### UP222
+
+**dartdevc: the method of a mixin does not check the argument that the superclass takes as `covariant`**
+
+```dart
+class Base {
+  void put(covariant Object? x) => print('Base $x');
+}
+
+mixin Narrow {
+  void put(int x) => print('Narrow $x');
+}
+
+class Both extends Base with Narrow {}
+
+void main() {
+  final Base base = Both();
+  try {
+    base.put('text');
+  } on TypeError {
+    print('TypeError');
+  }
+}
+```
+
+- **Expected:** `TypeError`, as `dart run` and `dart compile js`, 3.6.2 and 3.14.5, print: the parameter of `put` is covariant in `Both`, because it is in `Base` (language specification, "Covariant Parameters").
+- **Actual:** the program compiled by dartdevc 3.6.2 and 3.14.5 prints `Narrow text`: an `int` holds a text.
+- **Notes:** the same when another mixin reaches the method with `super.put(x)`. The class of the application gets a `put` that checks the argument, and `dart.applyMixin` then copies the one of `Narrow` over it. `dart analyze` refuses the mixin (UP78).
+- *Origem:* `corpus/js/1309_super_and_a_mixin_that_narrows_a_parameter`, `corpus/js/1313_the_keyword_covariant_of_another_supertype`, 02/01/2027.
+
+### UP223
+
+**dartdevc: `o == null` throws when only an interface makes the operand of the inherited `==` covariant**
+
+```dart
+abstract class Loose {
+  @override
+  bool operator ==(covariant Loose other);
+}
+
+class Both implements Loose {}
+
+void main() {
+  final List<Both?> values = [Both(), null];
+  print(values[0] == values[1]);
+}
+```
+
+- **Expected:** `false`, as `dart run` and `dart compile js`, 3.6.2 and 3.14.5, print: `==` is not called with `null` (language specification, "Equality").
+- **Actual:** the program compiled by dartdevc 3.6.2 and 3.14.5 throws `TypeError: null: type 'Null' is not a subtype of type 'Object'`.
+- **Notes:** the class gets an `_equals(other)` that checks the argument and calls the one of the superclass (`_emitCovarianceCheckStub`, `pkg/dev_compiler/lib/src/kernel/compiler.dart`). It does not have the test of `null` that `_emitArgumentInitializers` puts in an `operator ==` that is written.
+- *Origem:* `corpus/js/1302_covariance_over_an_implementation_of_the_sdk`, 02/01/2027.
+
+### UP224
+
+**dartdevc: a method taken with `super` has the type of the method of the class of the object**
+
+```dart
+class Base {
+  String read(String x) => 'Base $x';
+}
+
+class Child extends Base {
+  @override
+  String read(Object? x) => 'Child $x';
+
+  dynamic get above => super.read;
+}
+
+void main() {
+  final dynamic f = Child().above;
+  print(f is String Function(Object?));
+  try {
+    print(f(1));
+  } on TypeError {
+    print('TypeError');
+  }
+}
+```
+
+- **Expected:** `false` and `TypeError`, as `dart run` and `dart compile js`, 3.6.2 and 3.14.5, print: the function is the one of `Base`, which takes a `String`.
+- **Actual:** the program compiled by dartdevc 3.6.2 and 3.14.5 prints `true` and `Base 1`: the method of `Base` runs with an `int` in a `String`.
+- **Notes:** `superTearoff` (`ddc_runtime/operations.dart`) takes the function from the superclass and its type from the object (`context[property]`, `getMethodType(context, property)`).
+- *Origem:* `corpus/js/1323_the_type_of_a_detached_method`, 02/01/2027.
+
+### UP225
+
+**dartdevc: `noSuchMethod` receives type arguments that the call does not have**
+
+```dart
+class Generic {
+  void each<T extends num>(int x) {}
+
+  @override
+  dynamic noSuchMethod(Invocation i) => i.typeArguments;
+}
+
+void main() {
+  final dynamic g = Generic();
+  print(g.each(1, 2));
+  print(g.each<int>(1, 2));
+}
+```
+
+- **Expected:** `[]` and `[int]`, as `dart run` and `dart compile js`, 3.6.2 and 3.14.5, print.
+- **Actual:** the program compiled by dartdevc 3.6.2 and 3.14.5 prints `[num]` in the first line.
+- **Notes:** `callMethod` (`ddc_runtime/operations.dart`) takes the default type arguments of the method before it looks at the arguments, and `_checkAndCall` then gives them to the `Invocation`.
+- *Origem:* `corpus/js/1323_the_type_of_a_detached_method`, 02/01/2027.
+
+### UP226
+
+**dartdevc: `o.g(1)` does not reach the function that the getter `call` of `g` gives, when its type is `dynamic` or `Function`**
+
+```dart
+class Greeter {
+  dynamic get call => (String name) => 'hello $name';
+}
+
+class Holder {
+  final Greeter greeter = Greeter();
+}
+
+void main() {
+  print(Holder().greeter('you'));
+}
+```
+
+- **Expected:** `hello you`, as `dart run` and `dart compile js`, 3.6.2 and 3.14.5, print, or an error of compilation.
+- **Actual:** the program compiled by dartdevc 3.6.2 and 3.14.5 throws `NoSuchMethodError: 'call'`, with the `Greeter` as the receiver: the call is written `dart.dcall(t.greeter, ['you'])`.
+- **Notes:** with the type `String Function(String)` in the getter the program is right. `dart analyze` refuses the call (`invocation_of_non_function_expression`), and the front end refuses `greeter('you')` of a local variable ("Cannot invoke an instance of 'Greeter' because it declares 'call' to be something other than a method"), but not the same call through a member.
+- *Origem:* `corpus/js/1318_value_called_through_getters_named_call`, 02/01/2027.
+
+### UP227
+
+**dartdevc 3.14.5: `super.m == m` is false when the class of the object applies a mixin**
+
+```dart
+class Base {
+  void read() {}
+}
+
+class Child extends Base {
+  bool get same => super.read == read;
+}
+
+mixin Other on Child {}
+
+class Mixed extends Child with Other {}
+
+void main() {
+  print(Child().same);
+  print(Mixed().same);
+}
+```
+
+- **Expected:** `true` and `true`, as `dart run` and `dart compile js`, 3.6.2 and 3.14.5, and dartdevc 3.6.2 print: both are the `read` of `Base`, on the same object.
+- **Actual:** the program compiled by dartdevc 3.14.5 prints `true` and `false`.
+- **Notes:** the two functions compare the class that has the method (`_boundMethodTarget`), which `superTearoff` and the ordinary read compute each in its own way.
+- *Origem:* `corpus/js/1323_the_type_of_a_detached_method`, 02/01/2027.
+
+### UP228
+
+**dartdevc: `super.add` in a mixin on `ListBase` jumps over the `add` of another mixin**
+
+```dart
+import 'dart:collection';
+
+class Numbers extends ListBase<int> {
+  final List<int> all = [0];
+  @override
+  int get length => all.length;
+  @override
+  set length(int n) => all.length = n;
+  @override
+  int operator [](int i) => all[i];
+  @override
+  void operator []=(int i, int v) => all[i] = v;
+  @override
+  void add(int v) => print('Numbers $v');
+}
+
+mixin Ints {
+  void add(int v) => print('Ints $v');
+}
+
+mixin Lists on ListBase<int> {
+  void lists() => super.add(1);
+}
+
+class Both extends Numbers with Ints, Lists {}
+
+void main() {
+  Both().lists();
+  Both().add(2);
+  final List<int> l = Both();
+  l.add(3);
+}
+```
+
+- **Expected:** `Ints 1`, `Ints 2` and `Ints 3`, as `dart run` and `dart compile js`, 3.6.2 and 3.14.5, print.
+- **Actual:** the program compiled by dartdevc 3.6.2 prints `Numbers 1` in the first line. 3.14.5 is right.
+- **Notes:** the call is `super[$add](1)`, the name of the members of the SDK, and the class made of `Numbers` and `Ints` has only `add`: the other name is given to `Both`, the last one.
+- *Origem:* `corpus/js/1309_super_and_a_mixin_that_narrows_a_parameter`, `corpus/js/1313_the_keyword_covariant_of_another_supertype`, 02/01/2027.
+
+### UP229
+
+**Analyzer: a method inherited from a generic class, which only an interface makes covariant, stops or is refused**
+
+```dart
+class Base<E> {
+  void add<T>(T first, E rest) => print('$first $rest');
+}
+
+abstract class Loose {
+  void add<T>(T first, covariant Object? rest);
+}
+
+class Both extends Base<int> implements Loose {}
+
+void main() => Both().add('a', 1);
+```
+
+- **Expected:** no error: the compilers of both versions accept the program, which prints `a 1`.
+- **Actual:** `dart analyze` 3.6.2 ends with "Internal error: type 'ParameterMember' is not a subtype of type 'ParameterElementImpl' in type cast", in `InheritanceManager3._inheritCovariance`. 3.14.5 refuses `Both` with `invalid_implementation_override`: "'Both.add' ('void Function<T₀>(T, E)') isn't a valid concrete implementation of 'Loose.add'", a type that still has the variables of `Base`.
+- **Notes:** without the `<T>` of the two methods, 3.6.2 still stops and 3.14.5 is right. With a `Base` that is not generic both are right.
+- *Origem:* o programa mínimo do UP221, 02/01/2027.
+
+### UP231
+
+**CFE: the argument of an explicit extension application has no context before `?.` and in a write**
+
+```dart
+X cast<X>(Object? o) {
+  print(X);
+  return o as X;
+}
+
+extension E on int {
+  int get half => this ~/ 2;
+}
+
+void main() {
+  E(cast(4)).half;
+  E(cast(4))?.half;
+}
+```
+
+- **Expected:** `int` in both lines: `E(x)` is resolved as a call of a constructor with a parameter of the type `int` (language specification, "Extension Methods"). `dart run` and `dart compile js` of 3.14.5 print it, and `dart analyze` of 3.6.2 and 3.14.5 infers it.
+- **Actual:** `dart run` and `dart compile js` of 3.6.2 print `int` and `dynamic`.
+- **Notes:** the same with `?[i]`, with the writes `E(x).w = v`, `E(x)[i] = v`, `E(x).w += v` and `E(x).w++`, null-aware or not, and when the extension has written type arguments. So 3.6.2 accepts `E(same(q))?.half` with an `int? q` and `T same<T>(T v)`, which `dart analyze` 3.6.2 refuses.
+- *Origem:* FE130, 02/01/2027.
+
 ## Como repetir
 
 - **VM:** `dart run main.dart`. O UP01 precisa de limite de memória e de tempo:
@@ -3821,28 +4113,3 @@ void main() {
   a causa na [#53864](https://github.com/dart-lang/sdk/issues/53864), fechada
   sem conserto. Por isso os testes oficiais `tests/lib/html/fileapi_*` ficam de
   fora no dartdevc (`lib_dartdevc.status`).
-
-### UP231
-
-**CFE: the argument of an explicit extension application has no context before `?.` and in a write**
-
-```dart
-X cast<X>(Object? o) {
-  print(X);
-  return o as X;
-}
-
-extension E on int {
-  int get half => this ~/ 2;
-}
-
-void main() {
-  E(cast(4)).half;
-  E(cast(4))?.half;
-}
-```
-
-- **Expected:** `int` in both lines: `E(x)` is resolved as a call of a constructor with a parameter of the type `int` (language specification, "Extension Methods"). `dart run` and `dart compile js` of 3.14.5 print it, and `dart analyze` of 3.6.2 and 3.14.5 infers it.
-- **Actual:** `dart run` and `dart compile js` of 3.6.2 print `int` and `dynamic`.
-- **Notes:** the same with `?[i]`, with the writes `E(x).w = v`, `E(x)[i] = v`, `E(x).w += v` and `E(x).w++`, null-aware or not, and when the extension has written type arguments. So 3.6.2 accepts `E(same(q))?.half` with an `int? q` and `T same<T>(T v)`, which `dart analyze` 3.6.2 refuses.
-- *Origem:* FE130, 02/01/2027.
