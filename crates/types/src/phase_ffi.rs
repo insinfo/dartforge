@@ -1315,12 +1315,13 @@ impl<'a> V<'a> {
     }
 
     fn chain_has_nfwc1(&self, mut current: Option<ClassId>) -> bool {
-        let mut steps = 0;
-        while let Some(c) = current {
-            steps += 1;
-            if steps > 256 {
-                break;
-            }
+        // A chain of superclasses without a repeated class has at most one
+        // step per class of the program; a longer one goes round (a circular
+        // declaration, an error reported elsewhere).
+        for _ in 0..=self.program.classes.len() {
+            let Some(c) = current else {
+                return false;
+            };
             let k = self.program.class(c);
             if self.name(k.name) == "NativeFieldWrapperClass1" && k.type_params.is_empty() {
                 return true;

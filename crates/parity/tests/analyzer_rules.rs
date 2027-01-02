@@ -1703,6 +1703,73 @@ fn ported_rules_give_what_analyzer_3_6_2_gives() {
     }
 }
 
+/// A class below `NativeFieldWrapperClass1` through 600 superclasses passes
+/// as a `Pointer` to a `@Native` function, parameter or receiver, as one ten
+/// levels below does (FE111): `dart analyze` 3.6.2 and 3.14.5 report nothing
+/// on either file.
+#[test]
+fn native_field_wrappers_at_any_depth() {
+    let engine = engine();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../target/tmp-agent/nfwc1-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("pubspec.yaml"),
+        "name: regras\npublish_to: none\nenvironment:\n  sdk: ^3.6.0\n",
+    )
+    .unwrap();
+    let g = Group {
+        sdk: OracleSdk::V362,
+        packages: Vec::new(),
+        origin: String::new(),
+    };
+    let cfg = corpus::prepare(&root, "regras", &g).unwrap();
+    let mut sources = Vec::new();
+    for n in [10usize, 600] {
+        let mut text = String::from(
+            "import 'dart:ffi';\nimport 'dart:nativewrappers';\n\nbase class W0 extends NativeFieldWrapperClass1 {}\n",
+        );
+        for i in 1..n {
+            text.push_str(&format!("base class W{i} extends W{} {{}}\n", i - 1));
+        }
+        let last = n - 1;
+        text.push_str(&format!(
+            "\nbase class M extends W{last} {{\n  @Native<Void Function(Pointer<Void>)>(symbol: 'm')\n  external void m();\n}}\n\n@Native<Void Function(Pointer<Void>)>(symbol: 'g')\nexternal void g(W{last} w);\n\nvoid main() {{\n  if (DateTime.now().year < 0) {{\n    g(W{last}());\n    M().m();\n  }}\n  print('ok');\n}}\n"
+        ));
+        let path = root.join(format!("chain{n}.dart"));
+        std::fs::write(&path, text).unwrap();
+        sources.push(path);
+    }
+    let ex = Execution {
+        workers: 1,
+        batch_size: sources.len(),
+        progress: false,
+        isolate: None,
+        max_time: std::time::Duration::from_secs(600),
+    };
+    let r = run_ours(
+        &engine,
+        &root,
+        &sources,
+        Some(&cfg),
+        &filters::AnalysisOptions::default(),
+        &ex,
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        r.panics.is_empty(),
+        "analyzer parity panics: {:?}",
+        r.panics
+    );
+    let found: Vec<(String, String, usize)> = (r.records.iter())
+        .map(|x| (x.file.clone(), x.code.clone(), x.line))
+        .collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
 /// The root and the files reached through another spelling of the same
 /// directory (a link here; a different case on macOS or Windows, where the
 /// file system ignores it): the loading canonicalizes the paths, and the
