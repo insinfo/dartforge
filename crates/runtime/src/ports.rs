@@ -233,6 +233,9 @@ enum Carry {
     Share,
     /// To another isolate.
     Copy,
+    /// To the control port of an isolate, this one or another. The VM writes such a message out
+    /// as one that leaves the isolate group: it shares only the constants and the types.
+    Control,
     /// To another isolate, from one that ends (`Isolate.exit`): no copy can be told from the
     /// object, which the VM hands over.
     Move,
@@ -452,7 +455,7 @@ impl Reached {
     fn fill(&mut self, heap: &Heap, i: usize, h: i64, instantiation: bool) {
         use crate::layout::cid;
         let class = heap.class(h);
-        if matches!(self.carry, Carry::Copy | Carry::Move) {
+        if !matches!(self.carry, Carry::Share | Carry::Native) {
             self.classes.insert(i64::from(class));
         }
         let held = if class == cid::CLOSURE {
@@ -1226,9 +1229,13 @@ fn graph_of(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
         }
         // What the VM shares has one hash, here and there.
         let all = reached.a_key_reads_identity_hashes(&heap);
+        let one = |h| match carry {
+            Carry::Control => i64::from(heap.class(h)) == TYPE_CLASS,
+            _ => shared_in_the_vm(&heap, h),
+        };
         let shared = reached.map.iter().filter_map(|(&h, &i)| {
             let hash = heap.read_identity_hash(h)?;
-            (all || shared_in_the_vm(&heap, h)).then_some((GValue::No(i), hash))
+            (all || one(h)).then_some((GValue::No(i), hash))
         });
         let hashes = shared.collect();
         for &(i, target) in &reached.references {
@@ -2518,6 +2525,19 @@ mod tests_owners_materialization {
             let list = h.ref_list(cid::LIST, &[text, deep, plain]);
             h.set_root(frame, 3, list);
             (frame, [text, deep, plain, list])
+        });
+        // A control message shares neither.
+        let control = copy_to_graph(list, Carry::Control).ok().unwrap();
+        assert!(control.shared.is_empty());
+        let copy = materialize(&control);
+        HEAP.with(|h| {
+            let h = h.borrow();
+            let copies = match h.list_elements(copy) {
+                crate::lists::RefElements::General(e) => e.to_vec(),
+                _ => panic!("a list of objects"),
+            };
+            assert!(h.strings_equal(copies[0], text) && !h.identical_one(copies[0], text));
+            assert!(copies[1] != deep && copies[2] != plain);
         });
         let graph = copy_to_graph(list, Carry::Copy).ok().unwrap();
         let [(_, id)] = graph.shared[..] else {

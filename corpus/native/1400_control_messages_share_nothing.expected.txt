@@ -1,0 +1,27 @@
+text: false false false true false true
+two bytes: false false false true false true
+long: false false false true false true
+part: false false false true false true
+of a code: false false false true false true
+empty: true true true true true true
+literal: true true true true true true
+capability: false false false true false false
+send port: false false false true false false
+type: true true true true true true
+constant: true true true true true true
+large: true true true true true true
+double: true true true true true true
+four floats: false false false true false false
+four integers: false false false true false false
+two doubles: false false false true false false
+list: false false false true false false
+bytes: false false false true false false
+true true true
+true false true false
+true false true false
+true false true false
+[1, 2, 3, 4, 5, 1] [true, true, true] true true
+true false true
+false true
+false true
+true true

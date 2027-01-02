@@ -1355,7 +1355,7 @@ pub extern "C" fn dartforge_native_Isolate_sendOOB(port: i64, message: i64) {
     if refused_outside_the_group(message) {
         return;
     }
-    let Some(g) = copy_to_other_isolate(message) else {
+    let Some(g) = sendable(copy_to_graph(message, Carry::Control)) else {
         return;
     };
     post_control(id, g);
