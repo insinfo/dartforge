@@ -201,16 +201,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 continue;
             };
             let member = self.search_after(kid, &lin, pos, name, key);
-            let called = match member {
-                SuperMember::Function(f) | SuperMember::Application(f, _) => Some(f),
-                SuperMember::Field(v) | SuperMember::FieldOfApplication(v, _) if setter => {
-                    self.implicit_setter(v)
-                }
-                _ => None,
-            };
-            let narrowed = called.map_or_else(Vec::new, |f| {
-                narrowed_parameters(self.ctx, mixin, &lin[pos + 1..], f)
-            });
+            let narrowed = self
+                .called_through_super(member, setter)
+                .map_or_else(Vec::new, |f| {
+                    narrowed_parameters(self.ctx, mixin, &lin[pos + 1..], f)
+                });
             let target = SuperTarget {
                 member,
                 narrowed,
@@ -233,6 +228,29 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         };
         Some(MadeOver::find(self.ctx, c, above, f)).filter(|m| !m.is_empty())
+    }
+
+    /// The function that `super` calls for `member`: that of a field is its setter.
+    fn called_through_super(&self, member: SuperMember, setter: bool) -> Option<usize> {
+        match member {
+            SuperMember::Function(f) | SuperMember::Application(f, _) => Some(f),
+            SuperMember::Field(v) | SuperMember::FieldOfApplication(v, _) if setter => {
+                self.implicit_setter(v)
+            }
+            _ => None,
+        }
+    }
+
+    /// The parameters of `fid`, the implementation that `super` finds from the enclosing
+    /// class, which take more in the superclass: the member that the front end makes there
+    /// checks them (`BodyInferrer::type_through_super`).
+    fn widened_above(&self, fid: usize) -> Vec<usize> {
+        let ctx = self.ctx;
+        self.enclosing_class.map_or_else(Vec::new, |c| {
+            let all = full_linearization(ctx, c);
+            let above = all.get(1..).unwrap_or_default();
+            MadeOver::find(ctx, c, above, fid).widened(ctx, fid)
+        })
     }
 
     /// [`Self::made_in_superclass`], for the enclosing class.
@@ -283,10 +301,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         };
         let member = self.super_member(name, setter);
         if member != SuperMember::OfMixin {
-            // The member that the inference resolved: the static types are enough.
+            // The member that the inference resolved: the static types are enough, but for
+            // the parameters that the superclass widens.
+            let called = self.called_through_super(member, setter);
             let target = SuperTarget {
                 member,
-                narrowed: Vec::new(),
+                narrowed: called.map_or_else(Vec::new, |f| self.widened_above(f)),
                 made_over: self.made_above(member),
             };
             return use_site(self, &target, this);
@@ -666,10 +686,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.call_function_value(v, evaluated)
             }
             _ => {
-                let args = self.match_args(f, evaluated);
                 if let Some((call, arguments)) = site {
                     self.arm_tuple(f, call, arguments);
                 }
+                let widened = self.widened_above(f);
+                self.check_target_parameters(f, &this, evaluated, &|i| widened.contains(&i));
+                let args = self.match_args(f, evaluated);
                 self.call_direct(f, Some(this), args)
             }
         }

@@ -193,6 +193,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP239 | dart2js e dartdevc | resultado errado sem aviso | uma `mixin class` com `noSuchMethod` aplicada sobre uma classe que implementa o método: a chamada vai ao `noSuchMethod`, e não ao método da superclasse. No dart2js, quando a própria `mixin class` também é instanciada | continua no 3.14.5 | não buscado |
 | UP240 | analyzer | programa válido recusado e programa inválido aceito | o que uma `mixin class` deixa ao seu `noSuchMethod` conta como implementado na classe que a aplica: recusa a aplicação sobre uma superclasse de tipo mais largo e aceita um `super.m()` que a VM e o dart2js recusam | continua no 3.14.5 | não buscado |
 | UP241 | analyzer | queda do analisador | `super.size = v` sobre uma classe que herda o setter e o tem `covariant` por uma interface: "Null check operator used on a null value" | só no 3.14.5 (o 3.6.2 está certo) | não buscado |
+| UP242 | analyzer | programa inválido aceito | `super.size = v`, com `v` de tipo `String`, sobre uma classe que herda o setter e o tem `covariant num` por uma interface: a VM recusa, e o `dart analyze` não confere o tipo | 3.6.2; no 3.14.5 o analisador cai antes (UP241) | não buscado |
 | UP248 | dartdevc | resultado errado sem aviso | `super.toString == toString` dá `true` numa classe ou num enum com `toString` próprio, onde são dois métodos | só no 3.14.5 (o 3.6.2 está certo) | não buscado |
 | UP220 | dart2js `-O3`, `-O4` | programa válido derruba o compilador | uma função local genérica com a variável de tipo da função de fora no limite, `S extends T`: "Internal Error: Runtime type information not available for type_variable_local" | continua no 3.14.5 | não buscado |
 | UP221 | dartdevc | programa válido derruba o compilador | um método genérico herdado, que uma interface torna `covariant` num parâmetro cujo tipo usa a variável de tipo do método (`List<T> rest`): "Type parameter … was not found in the unbound parameters" | continua no 3.14.5 | não buscado |
@@ -4283,6 +4284,34 @@ void main() => D().size = 1;
 - **Actual:** `dart analyze` 3.14.5 ends with exit code 4 and *Internal error: Null check operator used on a null value*.
 - **Notes:** the error is in `PropertyAccessorElementImpl.variable` (`analyzer/lib/src/dart/element/element.dart`), read by the index of the file (`_IndexContributor.recordRelationOffset`): the setter that the analyzer makes for the interface of `Of` has no variable.
 - *Origem:* FE162, 02/01/2027.
+
+### UP242
+
+**analyzer 3.6.2: the type of a value written through `super` to a setter that an interface makes `covariant` is not checked**
+
+```dart
+class Box {
+  int size = 0;
+}
+
+abstract class Wide {
+  set size(covariant num v);
+}
+
+mixin AddsWide implements Wide {}
+
+class Above extends Box with AddsWide {}
+
+class Under extends Above {
+  void write(String v) => super.size = v;
+}
+
+void main() {}
+```
+
+- **Expected:** an error at `super.size = v`: no type of the setter takes a `String`. The VM and dart2js refuse the program, on both SDKs.
+- **Actual:** `dart analyze` 3.6.2: `No issues found!`. 3.14.5 ends with the internal error of UP241 before it gives a result.
+- *Origem:* FE166, 02/01/2027.
 
 ### UP248
 

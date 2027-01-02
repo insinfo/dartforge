@@ -1264,6 +1264,46 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         ))
     }
 
+    /// Gives `ty`, the type of the method that `super.m(arguments)` finds, the parameters
+    /// that the common inference used, where they take more: the word `covariant` of a
+    /// supertype makes a method over that one, which checks the values after all of them
+    /// are evaluated. No argument is converted to the type of the implementation before.
+    fn widen_super_parameters(&self, ty: &mut Ty, arguments: &ast::Arguments) {
+        let Ty::Fn {
+            type_params,
+            pos,
+            opt,
+            named,
+            ..
+        } = ty
+        else {
+            return;
+        };
+        let mut given: HashMap<u32, Ty> = HashMap::default();
+        if !type_params.is_empty() {
+            let Some(types) = self.common_instantiation(arguments, type_params.len()) else {
+                return;
+            };
+            given.extend(type_params.iter().map(|p| p.id).zip(types));
+        }
+        let mut positional = pos.iter_mut().chain(opt);
+        for a in &arguments.args {
+            let parameter = match a.name {
+                Some(n) => {
+                    let name = self.name(n.sym);
+                    (named.iter_mut().find(|(x, _, _)| x == name)).map(|(_, t, _)| t)
+                }
+                None => positional.next(),
+            };
+            if let Some(t) = parameter
+                && let Some(wider) = self.common_operand_type(a.value)
+                && !self.ctx.proves_subtype(&wider, &t.subst(&given))
+            {
+                *t = wider;
+            }
+        }
+    }
+
     /// `s.codeUnitAt(i)` on a non-nullable `String` when the body trusts index
     /// bounds (`-O4`, `dart2js:index-bounds:trust`): the JavaScript
     /// `charCodeAt`, without the range check (`NaN` out of range, as `dart2js
@@ -1419,7 +1459,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         match self.access_member(node, &recv_nn, name, false) {
             Some(m) => {
-                let mty = self.ctx.member_ty(&m);
+                let mut mty = self.ctx.member_ty(&m);
+                if is_super {
+                    self.widen_super_parameters(&mut mty, arguments);
+                }
                 // A native method, by its name in JavaScript (`Ctx::host_member`).
                 let host = (!is_super && matches!(m.kind, MemberKind::Method(_)))
                     .then(|| self.ctx.host_member(&recv_nn, name, false, self.lib))

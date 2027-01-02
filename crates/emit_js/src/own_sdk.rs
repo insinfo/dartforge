@@ -19,6 +19,7 @@ use crate::ctx::Ctx;
 use crate::js::{self, Js, P_ADD, P_PRIMARY, P_REL};
 use crate::module::{FragmentKey, ModState};
 use crate::ty::Ty;
+use dartforge_diagnostics::Span;
 use dartforge_elements::model::{
     ClassId, ClassKind, Element, FunctionElementId, FunctionKind, FunctionRef, LibraryId, UnitId,
     VariableId, VariableRef,
@@ -1731,7 +1732,7 @@ impl SetterStubs {
     pub fn of(&self, c: ClassId) -> &[SetterStub] {
         self.by_class.get(&c).map_or(&[], Vec::as_slice)
     }
-    /// The stubs that `super` reaches in the mixins after the application `i` of `c`.
+    /// The stubs that `super` reaches in `c`, or in the mixins after its application `i`.
     pub fn of_application(&self, c: ClassId, i: usize) -> &[SetterStub] {
         self.by_application.get(&(c, i)).map_or(&[], Vec::as_slice)
     }
@@ -1913,6 +1914,29 @@ fn inherited_setter_cast(
     })
 }
 
+/// A member of the class `c` uses `super.name`.
+fn uses_through_super(ctx: &Ctx, c: ClassId, name: SymbolId) -> bool {
+    let mut members: HashMap<u32, Vec<Span>> = HashMap::default();
+    for (unit, member) in class_members(ctx, c) {
+        let span = ctx.program.unit(unit).ast.member(member).span;
+        members.entry(unit.0).or_default().push(span);
+    }
+    members.iter().any(|(&unit, spans)| {
+        let ast = &ctx.program.units[unit as usize].ast;
+        ast.exprs.iter().any(|e| {
+            let ExprKind::Property {
+                target, name: n, ..
+            } = &e.kind
+            else {
+                return false;
+            };
+            n.sym == name
+                && matches!(ast.expr(*target).kind, ExprKind::Super)
+                && (spans.iter()).any(|s| s.start <= e.span.start && e.span.end <= s.end)
+        })
+    })
+}
+
 pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
     let mut out = SetterStubs::default();
     let implicit = crate::checks::Checks::level_default(ctx).parameters;
@@ -1992,8 +2016,9 @@ pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
                 getter,
             });
         }
-        // The applications under a mixin whose `super` may write the member.
-        for i in 0..mixins.len().saturating_sub(1) {
+        // The applications under a mixin whose `super` may write the member, or under `c`,
+        // where its own does.
+        for i in 0..mixins.len() {
             let (applied, later) = mixins.split_at(i + 1);
             let own = application_types(ctx, c, applied);
             let mut names: Vec<(SymbolId, LibraryId)> = Vec::new();
@@ -2016,8 +2041,8 @@ pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
                 let key = ctx.sym(&format!("{text}_="));
                 let setter = |k: ClassId| ctx.declared_for(k, key?, library);
                 // Only the word makes the setter take less than `super.name = v` lets
-                // through: the type arguments of the `on` types of the later mixins are
-                // those of `c`.
+                // through: the type arguments of the superclass, and of the `on` types of
+                // the later mixins, are those of `c`.
                 let word = |k: ClassId| {
                     setter(k).is_some_and(|g| match ctx.program.function(g).variable {
                         Some(field) => has_covariant_word(ctx, field),
@@ -2027,7 +2052,7 @@ pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
                 if !own.iter().any(|&k| word(k))
                     || !(later.iter()).any(|&m| {
                         (with_supertypes(ctx, m).into_iter()).any(|k| k != m && setter(k).is_some())
-                    })
+                    }) && !uses_through_super(ctx, c, name)
                 {
                     continue;
                 }
@@ -2064,6 +2089,16 @@ pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
                         read && !g.abstract_
                     })
                 });
+                // `c` inherits this check: it needs none of its own over it.
+                let declares = |k: ClassId| {
+                    setter(k).is_some() || ctx.declared_for(k, name, library).is_some()
+                };
+                if !private
+                    && !later.iter().chain([&c]).any(|&k| declares(k))
+                    && let Some(stubs) = out.by_class.get_mut(&c)
+                {
+                    stubs.retain(|stub| stub.name != name);
+                }
                 out.overridden.insert((owner, name));
                 out.classes.entry(name).or_default().push(c);
                 out.by_application

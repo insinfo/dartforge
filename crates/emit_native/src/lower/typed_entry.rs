@@ -386,6 +386,16 @@ impl MadeOver {
         self.parameters.iter().map(|(i, _)| *i).collect()
     }
 
+    /// Those of [`Self::parameters`] that take more than the inherited member `fid` does:
+    /// only the keyword `covariant` lets an interface have them so.
+    pub fn widened(&self, ctx: &Context, fid: usize) -> Vec<usize> {
+        let word = Covariance::Written;
+        let mut out = self.parameters();
+        out.retain(|&i| self.parameters.contains(&(i, word)) || covariant_for(ctx, fid, i, word));
+        out.dedup();
+        out
+    }
+
     /// What tells this member from the others that an object may have over the inherited
     /// one: each has more than the one of the superclass.
     pub fn name(&self) -> String {

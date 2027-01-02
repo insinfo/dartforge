@@ -155,6 +155,21 @@ fn variance_in(table: &TypeTable, outline: &OutlineTypes, x: TypeParamId, t: Typ
     }
 }
 
+/// `x` occurs in `t` where a wider type argument gives a wider type: a parameter of type `t`
+/// of a class with the type parameter `x` is covariant by its class.
+pub(crate) fn occurs_covariantly(
+    table: &TypeTable,
+    outline: &OutlineTypes,
+    x: TypeParamId,
+    t: TypeId,
+) -> bool {
+    V::of_parameter(table.param(x).variance) == V::Covariant
+        && matches!(
+            variance_in(table, outline, x, t),
+            V::Covariant | V::Invariant
+        )
+}
+
 /// The variance diagnostics of the declarations of `lib`.
 /// Type parameters without a modifier only take part in the supertype check
 /// (`WRONG_TYPE_PARAMETER_VARIANCE_IN_SUPERINTERFACE`).

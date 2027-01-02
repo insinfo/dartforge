@@ -38,6 +38,7 @@ mod overrides;
 mod patterns;
 mod shorthands;
 mod statements;
+mod super_stub;
 mod types;
 
 pub use integers::{exact_as_double, integer_as_double};

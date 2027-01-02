@@ -439,9 +439,15 @@ Future<int Function(int)> w10(bool b) async => b ? top : only; // refused
 /// The lines of `source` that the compilers refuse are those that end with
 /// `// refused`.
 fn assert_refused_lines(source: &str, sdk: &SdkLayout) {
+    assert_lines_with_errors(source, sdk, true, &["// refused"]);
+}
+
+/// The lines of `source` with an error, for the compilers (`for_compile`) or for
+/// `analyze`, are those that end with one of `marks`.
+fn assert_lines_with_errors(source: &str, sdk: &SdkLayout, for_compile: bool, marks: &[&str]) {
     let expected: Vec<usize> = (1..)
         .zip(source.lines())
-        .filter(|(_, l)| l.ends_with("// refused"))
+        .filter(|(_, l)| marks.iter().any(|m| l.ends_with(m)))
         .map(|(n, _)| n)
         .collect();
     let tmp = tempdir().unwrap();
@@ -450,7 +456,7 @@ fn assert_refused_lines(source: &str, sdk: &SdkLayout) {
     fs::write(&main_dart, source).unwrap();
     let program = load(&main_dart, sdk, None, &mut interner).expect("loads the test program");
     let mut table = TypeTable::new();
-    table.for_compile = true;
+    table.for_compile = for_compile;
     let core = CoreTypes::init(&mut table, &program, &interner);
     let (mut outline, _) = resolve_outline(&program, &interner, &mut table, &core);
     let entry = program.entry.unwrap();
@@ -526,6 +532,129 @@ class F extends Put with Over { void m() => super.put(); }
 void main() {}
 "#;
     assert_refused_lines(source, &sdk);
+}
+
+/// `super` has the member that the front end of the compilers makes in the superclass where
+/// the word `covariant` of an interface lets a parameter take more than the inherited one
+/// (FE166): not under an abstract declaration, a member of the program, or one that was
+/// covariant before. The lines marked `refused` are those that the front end of the VM 3.6.2
+/// and 3.14.5 refuses; `dart analyze` 3.6.2 refuses the others too.
+#[test]
+fn super_takes_what_the_interface_of_the_superclass_takes() {
+    let Some((_, sdk)) = get_real_sdk() else {
+        return;
+    };
+    let source = r#"
+class Box { int size = 0; void grow(int v) {} T same<T>(T v, int w) => v; int operator +(int v) => v; }
+abstract class Wide {
+  set size(covariant Object? v);
+  void grow(covariant Object? v);
+  T same<T>(T v, covariant Object? w);
+  int operator +(covariant Object? v);
+}
+mixin AddsWide implements Wide {}
+abstract class Narrow { set size(covariant int v); void grow(covariant int v); }
+mixin AddsNarrow implements Narrow {}
+abstract class Gen<T> { set size(T v); void grow(T v); }
+mixin AddsGen<T> implements Gen<T> {}
+class Checked { int get size => 0; set size(covariant int v) {} void grow(covariant int v) {} }
+mixin Own { int get size => 0; set size(int v) {} void grow(int v) {} }
+class Applied extends Box with AddsWide {
+  void m(Object? v) {
+    super.size = v; // widened
+    super.grow(v); // widened
+    super.same<String>('', v); // widened
+    super + v; // widened
+  }
+}
+class Above extends Box with AddsWide {}
+class Under extends Above {
+  void m(Object? v) {
+    super.grow(v); // widened
+  }
+}
+class ByArgument extends Checked with AddsGen<num> {
+  void m(num v) {
+    super.size = v; // widened
+    super.grow(v); // widened
+  }
+}
+abstract class Declares extends Box {
+  set size(covariant Object? v);
+  void grow(covariant Object? v);
+}
+class UnderDeclares extends Declares {
+  void m(Object? v) {
+    super.size = v; // refused
+    super.grow(v); // refused
+  }
+}
+class AgainUnderDeclares extends Declares with AddsWide {
+  void m(Object? v) {
+    super.size = v; // refused
+    super.grow(v); // refused
+  }
+}
+abstract class Members { set size(covariant Object? v); void grow(covariant Object? v); }
+mixin AddsMembers implements Members {}
+class CheckedAlready extends Checked with AddsMembers {
+  void m(Object? v) {
+    super.size = v; // refused
+    super.grow(v); // refused
+  }
+}
+class Overrides extends Box with AddsWide {
+  set size(covariant int v) {}
+  void grow(covariant int v) {}
+}
+class UnderOverrides extends Overrides {
+  void m(Object? v) {
+    super.size = v; // refused
+    super.grow(v); // refused
+  }
+}
+class Narrowed extends Box with AddsNarrow {}
+class UnderNarrowed extends Narrowed with AddsWide {
+  void m(Object? v) {
+    super.size = v; // refused
+    super.grow(v); // refused
+  }
+}
+abstract class Grows { void grow(covariant Object? v); }
+mixin AddsGrows implements Grows {}
+class OwnLast extends Object with AddsGrows, Own {
+  void m(Object? v) {
+    super.size = v; // refused
+    super.grow(v); // refused
+  }
+}
+abstract class MoreParameters { void grow(covariant Object? v, [int w]); }
+abstract class WithMore extends Box implements MoreParameters {}
+class UnderMore extends WithMore {
+  void grow(Object? v, [int w = 0]) {}
+  void m(Object? v) {
+    super.grow(1);
+    super.grow(1, 2); // refused
+    super.grow(v); // refused
+  }
+}
+abstract class Shorter { void grow(covariant Object? v); }
+class AgainOverMore extends WithMore with AddsShorter {
+  void grow(Object? v, [int w = 0]) {}
+  void m(Object? v) {
+    super.grow(v); // refused
+  }
+}
+mixin AddsShorter implements Shorter {}
+class Loose { dynamic v = ''; }
+abstract class Word { covariant Object? v; }
+mixin AddsWord implements Word {}
+class OverLoose extends Loose with AddsWord {}
+class UnderLoose extends OverLoose { int m() => super.v.length; }
+void main() {}
+"#;
+    assert_refused_lines(source, &sdk);
+    assert_lines_with_errors(source, &sdk, false, &["// refused", "// widened"]);
 }
 
 /// The `call` that an extension type declares, or has from a type it

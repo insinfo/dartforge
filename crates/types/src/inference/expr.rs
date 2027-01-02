@@ -5155,6 +5155,7 @@ pub(crate) fn super_member(
     if let Some((sup, f)) = finding {
         let (t, _) = inf.declared_member_type(f, setter);
         let t = inf.substitute_from_owner(this, cls, sup, t);
+        let t = inf.type_through_super(cls, this, name.sym, setter, t);
         resolver(
             inf,
             cx,
@@ -5226,6 +5227,7 @@ pub(crate) fn lookup_super_operator(inf: &mut BodyInferrer<'_>, cx: &Body, op: S
     if let Ok((sup, f)) = member_reached_through_super(inf, c, op) {
         let (t, _) = inf.declared_member_type(f, false);
         let typ = inf.substitute_from_owner(this, c, sup, t);
+        let typ = inf.type_through_super(c, this, op, false, typ);
         return Search::Finding(InterfaceMember {
             resolved: Resolved::Member {
                 class: sup,

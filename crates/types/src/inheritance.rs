@@ -540,7 +540,7 @@ fn the_abstract_(
 
 /// The parameters written `covariant` in a declared member (the implicit
 /// setter of a `covariant` field).
-fn written_covariance(program: &Program, f: FunctionElementId) -> Vec<Param> {
+pub(crate) fn written_covariance(program: &Program, f: FunctionElementId) -> Vec<Param> {
     let e = program.function(f);
     if e.kind == FunctionKind::ImplicitAccessor {
         let setter = e
