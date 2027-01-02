@@ -7,6 +7,100 @@
     clippy::collapsible_else_if
 )]
 
+/// The class of the JavaScript `Map` behind a `CustomHashMap` (JS380): the
+/// equality of the map may separate `-0` from `0`, which a `Map` joins
+/// (`SameValueZero`). The key `-0` goes in as the map itself, and `keys`,
+/// `entries`, `forEach` and the iteration give `-0` back. A map that never had
+/// the key `-0` reads with the methods of `Map`, and each other access pays one
+/// `=== 0`. Shared by the patch of the SDK sources (`sdk_patches.rs`) and of
+/// `dart_sdk.js` ([`patch_dart_sdk`]).
+macro_rules! negative_zero_map_js {
+    () => {
+        r#"(() => {
+  class NegativeZeroMap extends Map {
+    get(k) {
+      return super.get(k === 0 && 1 / k < 0 ? this : k);
+    }
+    has(k) {
+      return super.has(k === 0 && 1 / k < 0 ? this : k);
+    }
+    delete(k) {
+      return super.delete(k === 0 && 1 / k < 0 ? this : k);
+    }
+    set(k, v) {
+      if (k === 0 && 1 / k < 0) {
+        this.$negativeZero = true;
+        k = this;
+      }
+      return super.set(k, v);
+    }
+    keys() {
+      let i = super.keys();
+      if (this.$negativeZero !== true) return i;
+      return (function* (t) {
+        for (let k of i) yield k === t ? -0 : k;
+      })(this);
+    }
+    entries() {
+      let i = super.entries();
+      if (this.$negativeZero !== true) return i;
+      return (function* (t) {
+        for (let e of i) yield e[0] === t ? [-0, e[1]] : e;
+      })(this);
+    }
+    forEach(f, a) {
+      for (let e of this.entries()) f.call(a, e[1], e[0], this);
+    }
+  }
+  NegativeZeroMap.prototype[Symbol.iterator] = NegativeZeroMap.prototype.entries;
+  return NegativeZeroMap;
+})()"#
+    };
+}
+
+/// [`negative_zero_map_js`] for the JavaScript `Set` behind a `CustomHashSet`.
+macro_rules! negative_zero_set_js {
+    () => {
+        r#"(() => {
+  class NegativeZeroSet extends Set {
+    has(k) {
+      return super.has(k === 0 && 1 / k < 0 ? this : k);
+    }
+    delete(k) {
+      return super.delete(k === 0 && 1 / k < 0 ? this : k);
+    }
+    add(k) {
+      if (k === 0 && 1 / k < 0) {
+        this.$negativeZero = true;
+        k = this;
+      }
+      return super.add(k);
+    }
+    values() {
+      let i = super.values();
+      if (this.$negativeZero !== true) return i;
+      return (function* (t) {
+        for (let k of i) yield k === t ? -0 : k;
+      })(this);
+    }
+    entries() {
+      let i = super.entries();
+      if (this.$negativeZero !== true) return i;
+      return (function* (t) {
+        for (let e of i) yield e[0] === t ? [-0, -0] : e;
+      })(this);
+    }
+    forEach(f, a) {
+      for (let k of this.values()) f.call(a, k, k, this);
+    }
+  }
+  NegativeZeroSet.prototype.keys = NegativeZeroSet.prototype.values;
+  NegativeZeroSet.prototype[Symbol.iterator] = NegativeZeroSet.prototype.values;
+  return NegativeZeroSet;
+})()"#
+    };
+}
+
 mod accessor_inline;
 mod async_machine;
 pub mod body;
@@ -1583,6 +1677,24 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
         (
             "  if (typeof obj == \"function\" && name == \"call\") {\n    return dart.dgcall(obj, typeArgs, args, named);",
             "  if (name == \"call\" && (typeof obj == \"function\" || dart.isJsInterop(obj))) {\n    return dart.dgcall(obj, typeArgs, args, named);",
+        ),
+        // JS380: the JavaScript map and set of `CustomHashMap` and
+        // `CustomHashSet` keep `-0` apart from `0` ([`negative_zero_map_js`]).
+        (
+            "  this[_map$3] = new Map();\n  this[_keyMap] = new Map();",
+            concat!(
+                "  this[_map$3] = new (_js_helper.$negativeZeroMap || (_js_helper.$negativeZeroMap = ",
+                negative_zero_map_js!(),
+                "))();\n  this[_keyMap] = new Map();"
+            ),
+        ),
+        (
+            "  this[_map$4] = new Set();\n  this[_keyMap] = new Map();",
+            concat!(
+                "  this[_map$4] = new (_js_helper.$negativeZeroSet || (_js_helper.$negativeZeroSet = ",
+                negative_zero_set_js!(),
+                "))();\n  this[_keyMap] = new Map();"
+            ),
         ),
         (
             "  containsKey(key) {\n    return this[_map$].has(key);",

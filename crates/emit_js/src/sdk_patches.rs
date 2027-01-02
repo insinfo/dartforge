@@ -2660,6 +2660,47 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
 }
 "##,
     ),
+    // A `CustomHashMap` or `CustomHashSet` finds the key in its buckets with
+    // the equality it was given, which may separate `-0.0` from `0.0`, and
+    // then goes to a JavaScript `Map` or `Set`, which joins them: the second
+    // zero replaced the first (JS380). The JavaScript collection is of a class
+    // that keeps `-0` apart ([`negative_zero_map_js`]).
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        "base class CustomHashMap<K, V> extends InternalMap<K, V> {\n",
+        concat!(
+            "/// The class of [CustomHashMap._map]: a JavaScript `Map` in which `-0` is a\n",
+            "/// key apart from `0`.\n",
+            "final Object _negativeZeroMap = JS('!', r\'\'\'",
+            negative_zero_map_js!(),
+            "\'\'\');\n\nbase class CustomHashMap<K, V> extends InternalMap<K, V> {\n"
+        ),
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        "  final _map = JS('', 'new Map()');\n",
+        "  final _map = JS('', 'new #()', _negativeZeroMap);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_set.dart",
+        "base class CustomHashSet<E> extends InternalSet<E> {\n",
+        concat!(
+            "/// The class of [CustomHashSet._map]: a JavaScript `Set` in which `-0` is an\n",
+            "/// element apart from `0`.\n",
+            "final Object _negativeZeroSet = JS('!', r\'\'\'",
+            negative_zero_set_js!(),
+            "\'\'\');\n\nbase class CustomHashSet<E> extends InternalSet<E> {\n"
+        ),
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_set.dart",
+        "  final _map = JS('', 'new Set()');\n",
+        "  final _map = JS('', 'new #()', _negativeZeroSet);\n",
+    ),
     // The JavaScript `Set` and `Map` behind the other sets and maps compare
     // with `SameValueZero`: they found a `NaN` again and kept one. In dart2js
     // a `NaN` equals no element, so the set keeps each one added and finds

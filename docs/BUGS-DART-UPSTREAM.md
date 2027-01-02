@@ -186,6 +186,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP209 | analyzer | programa inválido aceito | `static Object? m() => E<T>.new;` numa `class C<T>`: o compilador recusa, o `dart analyze` não | continua no 3.14.5 | não buscado |
 | UP214 | dartdevc | programa válido lança | chamar um campo ou *getter* cujo tipo é um parâmetro de tipo com uma classe que tem `call` no limite: `greeter()`, com `G extends Greeter`, vira uma chamada de função do JavaScript sobre o objeto, e dá `TypeError` | continua no 3.14.5 | não buscado |
 | UP215 | dartdevc | programa válido termina com erro | lançar, ou receber num `await`, um objeto do JavaScript que não aceita propriedade nova (`Object.freeze`, `Object.seal`, um `Proxy`): o `catch` recebe outro erro, e depois do `await` a função não continua | continua no 3.14.5 | não buscado |
+| UP217 | dartdevc | resultado errado sem aviso | um `LinkedHashSet` ou `LinkedHashMap` com `equals` e `hashCode` próprios junta `-0.0` e `0.0` mesmo quando a igualdade os separa, e guarda `0.0` quando ela os junta | continua no 3.14.5 | talvez relacionada: [#65054](https://github.com/dart-lang/sdk/issues/65054), aberta |
 
 ## Texto para as issues
 
@@ -3657,6 +3658,36 @@ Future<void> main() async {
 - **Actual:** with dartdevc 3.6.2 and 3.14.5 the first line is `false`: the `catch` receives `TypeError: Cannot add property Symbol(_jsError), object is not extensible`. The `await` ends the program with the same error, which the `catch` around it does not see.
 - **Notes:** the constructor of `DartError` (`js_dev_runtime/private/ddc_runtime/errors.dart`) links the object to the error with `error[_jsError] = this`. `Object.seal`, `Object.preventExtensions` and a `Proxy` whose `set` throws behave the same.
 - *Origem:* `corpus/js/1138_objects_that_refuse_a_property`, 02/01/2027.
+
+### UP217
+
+**dartdevc: a set or map with its own equality joins `-0.0` and `0.0`**
+
+```dart
+import 'dart:collection';
+
+bool byText(double a, double b) => '$a' == '$b';
+int textHash(double a) => '$a'.hashCode;
+
+void main() {
+  final s = LinkedHashSet<double>(equals: byText, hashCode: textHash)
+    ..add(-0.0)
+    ..add(0.0);
+  print(s.length);
+  final m = LinkedHashMap<double, int>(equals: byText, hashCode: textHash);
+  m[-0.0] = 1;
+  m[0.0] = 2;
+  print('${m.length} ${m[-0.0]} ${m[0.0]}');
+  final u = LinkedHashSet<double>(equals: (a, b) => a == b, hashCode: (a) => a.hashCode)
+    ..add(-0.0);
+  print(u.first.isNegative);
+}
+```
+
+- **Expected:** `2`, `2 1 2` and `true`, as the VM and `dart compile js` 3.6.2 and 3.14.5 print.
+- **Actual:** with dartdevc 3.6.2 and 3.14.5: `1`, `1 2 2` and `false`.
+- **Notes:** `CustomHashMap` and `CustomHashSet` (`js_dev_runtime/private/custom_hash_map.dart`, `custom_hash_set.dart`) find the key in their buckets with the given equality, then use it as the key of a JavaScript `Map` or `Set`, which joins `-0` and `0` (`SameValueZero`) and stores `0`.
+- *Origem:* `corpus/js/1345_custom_equality_that_separates_the_two_zeros`, 02/01/2027.
 
 ## Como repetir
 
