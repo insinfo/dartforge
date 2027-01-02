@@ -1334,17 +1334,17 @@ pub fn compile_with_options<R>(
                         std::path::PathBuf::from(exe)
                     }
                 });
-            let cfg = dartforge_macros_host::vm::VmConfig {
-                dart,
-                api,
-                work_dir: entry
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."))
-                    .join(".dart_tool/dartforge/macros"),
-            };
             let package_config_path = packages
                 .map(std::path::Path::to_path_buf)
                 .or_else(|| dartforge_elements::config::PackageConfig::discover(entry));
+            let cfg = dartforge_macros_host::vm::VmConfig {
+                dart,
+                api,
+                work_dir: dartforge_macros_host::vm::work_dir(
+                    entry,
+                    package_config_path.as_deref(),
+                ),
+            };
             // Native executor (D4): the bootstrap compiled by `compile-native` of
             // the given `dartforge`, with no Dart VM.
             match std::env::var_os("DARTFORGE_MACROS_NATIVE") {

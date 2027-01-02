@@ -14,8 +14,11 @@
 use crate::applications::Application;
 use crate::executor::DfexecExecutor;
 use crate::protocol::ProcessChannel;
+use dartforge_elements::user_cache::{Entry, Kept, is_key, used_in};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 /// Where the VM and our API are.
 #[derive(Debug, Clone)]
@@ -24,8 +27,91 @@ pub struct VmConfig {
     pub dart: PathBuf,
     /// The package root of our API (`packages/macros`).
     pub api: PathBuf,
-    /// Where to write the bootstrap and the `package_config.json`.
+    /// Where the folder with the bootstrap and the `package_config.json` goes
+    /// ([`work_dir`]).
     pub work_dir: PathBuf,
+}
+
+/// Where the executors of the macros of the program `input` are kept: the `.dart_tool`
+/// with its `package_config.json`, or the one beside a program without a project.
+pub fn work_dir(input: &Path, project_package_config: Option<&Path>) -> PathBuf {
+    let of_project = project_package_config
+        .and_then(Path::parent)
+        .filter(|dir| dir.ends_with(".dart_tool"));
+    of_project
+        .map_or_else(|| input.with_file_name(".dart_tool"), Path::to_path_buf)
+        .join("dartforge/macros")
+}
+
+/// What a project keeps of its executors. The VM and `compile-native` read the files after
+/// they were written, and the executable is started later, so none of the last days goes.
+pub(crate) const KEPT: Kept = Kept {
+    most: 8,
+    rest: Duration::from_secs(7 * 24 * 60 * 60),
+    name: |name| is_key(name, 16).then_some(Entry::Whole),
+};
+
+/// A name that no other compilation writes, in this process or in another, beside `path`.
+pub(crate) fn unfinished(path: &Path) -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}-{n}.tmp", std::process::id()));
+    path.with_file_name(name)
+}
+
+/// What an executor starts from: two files of one folder.
+pub(crate) struct Files {
+    /// The bootstrap.
+    pub main: PathBuf,
+    /// The `package_config.json`.
+    pub package_config: PathBuf,
+}
+
+/// Writes the bootstrap for `apps` and its `package_config.json`, in a folder of
+/// `work_dir` with the name of what they say: two programs of a project, which may be
+/// compiled at the same time, have the same folder only when they have the same files.
+pub(crate) fn files(
+    work_dir: &Path,
+    api: &Path,
+    apps: &[Application],
+    project_package_config: Option<&Path>,
+) -> Result<Files, String> {
+    let main = bootstrap(apps);
+    let config = package_config(project_package_config, api)?;
+    let config = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
+    let mut key = blake3::Hasher::new();
+    key.update(main.as_bytes());
+    key.update(b"\0");
+    key.update(config.as_bytes());
+    let folder = work_dir.join(&key.finalize().to_hex()[..16]);
+    let error = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    std::fs::create_dir_all(&folder).map_err(|e| error(&folder, e))?;
+    let write = |name: &str, text: &str| {
+        let path = folder.join(name);
+        let written = || std::fs::read_to_string(&path).is_ok_and(|t| t == text);
+        if written() {
+            used_in(&path);
+            return Ok(path);
+        }
+        // Another compilation may read the file while this one writes it.
+        let unfinished = unfinished(&path);
+        let moved =
+            std::fs::write(&unfinished, text).and_then(|()| std::fs::rename(&unfinished, &path));
+        if let Err(e) = moved {
+            let _ = std::fs::remove_file(&unfinished);
+            // Windows does not replace a file that another compilation has open.
+            if !written() {
+                return Err(error(&path, e));
+            }
+        }
+        KEPT.limit_in(work_dir, &path);
+        Ok(path)
+    };
+    Ok(Files {
+        main: write("bootstrap.dart", &main)?,
+        package_config: write("package_config.json", &config)?,
+    })
 }
 
 /// The bootstrap text for the macros of `apps`.
@@ -121,7 +207,8 @@ pub fn package_config(project: Option<&Path>, api: &Path) -> Result<Value, Strin
         .ok_or("package_config without 'packages'")?;
     ps.retain(|p| p["name"] != "macros" && p["name"] != "_macros");
     ps.push(json!({"name": "macros", "rootUri": file_uri(api, true), "packageUri": "lib/", "languageVersion": "3.6"}));
-    Ok(cfg)
+    // What else `dart pub get` writes, as its version, says nothing to the VM.
+    Ok(json!({"configVersion": cfg["configVersion"], "packages": cfg["packages"]}))
 }
 
 fn file_uri(p: &Path, directory: bool) -> String {
@@ -147,17 +234,61 @@ pub fn start(
     apps: &[Application],
     project_package_config: Option<&Path>,
 ) -> Result<DfexecExecutor<ProcessChannel>, String> {
-    std::fs::create_dir_all(&cfg.work_dir)
-        .map_err(|e| format!("{}: {e}", cfg.work_dir.display()))?;
-    let main = cfg.work_dir.join("bootstrap.dart");
-    std::fs::write(&main, bootstrap(apps)).map_err(|e| format!("{}: {e}", main.display()))?;
-    let pc = cfg.work_dir.join("package_config.json");
-    let json = package_config(project_package_config, &cfg.api)?;
-    std::fs::write(&pc, serde_json::to_string_pretty(&json).unwrap_or_default())
-        .map_err(|e| format!("{}: {e}", pc.display()))?;
+    let files = files(&cfg.work_dir, &cfg.api, apps, project_package_config)?;
     let mut cmd = std::process::Command::new(&cfg.dart);
     cmd.arg("--enable-experiment=macros")
-        .arg(format!("--packages={}", pc.display()))
-        .arg(&main);
+        .arg(format!("--packages={}", files.package_config.display()))
+        .arg(&files.main);
     Ok(DfexecExecutor::new(ProcessChannel::start(cmd)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::applications::{Group, Target};
+    use dartforge_diagnostics::Span;
+
+    fn application(macro_: &str) -> Application {
+        Application {
+            library: String::new(),
+            target: Target::Library(String::new()),
+            group: Group::Library,
+            macro_: macro_.to_string(),
+            constructor: String::new(),
+            arguments: json!({"positional": [], "named": {}}),
+            unit: String::new(),
+            span: Span { start: 0, end: 0 },
+        }
+    }
+
+    #[test]
+    fn each_bootstrap_has_its_own_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join(".dart_tool/package_config.json");
+        std::fs::create_dir(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, r#"{"configVersion": 2, "packages": []}"#).unwrap();
+        let (a, b) = (
+            root.path().join("bin/a.dart"),
+            root.path().join("web/b.dart"),
+        );
+        let base = work_dir(&a, Some(&config));
+        assert_eq!(base, root.path().join(".dart_tool/dartforge/macros"));
+        assert_eq!(work_dir(&b, Some(&config)), base);
+        // Without a project, beside the program.
+        let alone = root.path().join("bin/.dart_tool/dartforge/macros");
+        assert_eq!(work_dir(&a, None), alone);
+        assert_eq!(work_dir(&a, Some(&root.path().join("cfg.json"))), alone);
+
+        let api = root.path().join("macros");
+        let of = |name: &str| files(&base, &api, &[application(name)], Some(&config)).unwrap();
+        let hello = of("package:p/m.dart#Hello");
+        let text = std::fs::read_to_string(&hello.main).unwrap();
+        let bye = of("package:p/m.dart#Bye");
+        assert_ne!(hello.main.parent(), bye.main.parent());
+        assert_eq!(std::fs::read_to_string(&hello.main).unwrap(), text);
+        assert_eq!(of("package:p/m.dart#Hello").main, hello.main);
+        let entries = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(entries(hello.main.parent().unwrap()), 2);
+        assert_eq!(entries(&base), 2);
+    }
 }

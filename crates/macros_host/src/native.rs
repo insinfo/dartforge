@@ -12,7 +12,24 @@
 use crate::applications::Application;
 use crate::executor::DfexecExecutor;
 use crate::protocol::ProcessChannel;
+use dartforge_elements::user_cache::{Entry, Kept, is_key, used_in};
 use std::path::{Path, PathBuf};
+
+/// The executables of a project. One with an old key may be of another program, or about
+/// to start.
+const KEPT: Kept = Kept {
+    name: |name| {
+        let (key, rest) = name.strip_prefix("executor-")?.split_at_checked(16)?;
+        if !is_key(key, 16) {
+            None
+        } else if rest == std::env::consts::EXE_SUFFIX {
+            Some(Entry::Whole)
+        } else {
+            rest.contains(".tmp").then_some(Entry::Unfinished)
+        }
+    },
+    ..crate::vm::KEPT
+};
 
 /// Who compiles, and where.
 #[derive(Debug, Clone)]
@@ -23,8 +40,8 @@ pub struct NativeConfig {
     pub sdk_lib: PathBuf,
     /// The package root of our API (`packages/macros`).
     pub api: PathBuf,
-    /// Where to write the bootstrap, the `package_config.json` and the
-    /// executable.
+    /// Where the executable goes, and the folder with its bootstrap and its
+    /// `package_config.json` ([`crate::vm::work_dir`]).
     pub work_dir: PathBuf,
 }
 
@@ -59,39 +76,26 @@ pub fn compile(
     project_package_config: Option<&Path>,
 ) -> Result<PathBuf, String> {
     let error = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    std::fs::create_dir_all(&cfg.work_dir).map_err(|e| error(&cfg.work_dir, e))?;
-    let main = cfg.work_dir.join("bootstrap.dart");
-    let text = crate::vm::bootstrap(apps);
-    if std::fs::read_to_string(&main).ok().as_deref() != Some(text.as_str()) {
-        std::fs::write(&main, &text).map_err(|e| error(&main, e))?;
-    }
-    let pc = cfg.work_dir.join("package_config.json");
-    let json = serde_json::to_string_pretty(&crate::vm::package_config(
-        project_package_config,
-        &cfg.api,
-    )?)
-    .unwrap_or_default();
-    if std::fs::read_to_string(&pc).ok().as_deref() != Some(json.as_str()) {
-        std::fs::write(&pc, &json).map_err(|e| error(&pc, e))?;
-    }
-    let key = cache_key(cfg, &main, &pc)?;
+    let files = crate::vm::files(&cfg.work_dir, &cfg.api, apps, project_package_config)?;
+    let key = cache_key(cfg, &files.main, &files.package_config)?;
     let exe = cfg
         .work_dir
         .join(format!("executor-{key}{}", std::env::consts::EXE_SUFFIX));
     if exe.is_file() {
+        used_in(&exe);
         return Ok(exe);
     }
-    let provisional = cfg.work_dir.join(format!(
-        "executor-{key}.tmp{}",
-        std::env::consts::EXE_SUFFIX
-    ));
+    // Another compilation may be making the same executable.
+    let mut provisional = crate::vm::unfinished(&exe).into_os_string();
+    provisional.push(std::env::consts::EXE_SUFFIX);
+    let provisional = PathBuf::from(provisional);
     let output = std::process::Command::new(&cfg.compiler)
         .arg("compile-native")
-        .arg(&main)
+        .arg(&files.main)
         .arg("-o")
         .arg(&provisional)
         .arg("--packages")
-        .arg(&pc)
+        .arg(&files.package_config)
         .arg("--sdk")
         .arg(&cfg.sdk_lib)
         // Macros belong to language 3.6 (the experiment was dropped from the
@@ -109,16 +113,14 @@ pub fn compile(
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    std::fs::rename(&provisional, &exe).map_err(|e| error(&exe, e))?;
-    // Executables with old keys are of no use anymore.
-    if let Ok(ls) = std::fs::read_dir(&cfg.work_dir) {
-        for e in ls.flatten() {
-            let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with("executor-") && !n.contains(&key) {
-                let _ = std::fs::remove_file(e.path());
-            }
+    if let Err(e) = std::fs::rename(&provisional, &exe) {
+        let _ = std::fs::remove_file(&provisional);
+        // Windows does not replace one that another compilation made and runs.
+        if !exe.is_file() {
+            return Err(error(&exe, e));
         }
     }
+    KEPT.limit_in(&cfg.work_dir, &exe);
     Ok(exe)
 }
 
@@ -148,9 +150,15 @@ fn cache_key(cfg: &NativeConfig, main: &Path, pc: &Path) -> Result<String, Strin
         .collect();
     files.sort();
     files.dedup();
+    let canonical = |p: &Path| dartforge_elements::config::canonicalize(p).ok();
+    let bootstrap = canonical(main);
     for a in files {
         let bytes = std::fs::read(a).map_err(|e| format!("{}: {e}", a.display()))?;
-        h.update(a.to_string_lossy().as_bytes());
+        // The folder of the bootstrap has the name of all the packages, and a package
+        // that no macro uses changes nothing here.
+        if a.file_name() != main.file_name() || canonical(a) != bootstrap {
+            h.update(a.to_string_lossy().as_bytes());
+        }
         h.update(b"\0");
         h.update(blake3::hash(&bytes).as_bytes());
     }

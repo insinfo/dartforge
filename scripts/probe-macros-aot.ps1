@@ -5,8 +5,7 @@ $trabalho = Join-Path $raiz 'target/macros-aot-probe'
 $binario = Join-Path $raiz 'target/release/dartforge.exe'
 $dart = (Get-Command dart).Source
 $entrada = Join-Path $caso 'main.dart'
-$bootstrap = Join-Path $caso '.dart_tool/dartforge/macros/bootstrap.dart'
-$pacotes = Join-Path $caso '.dart_tool/dartforge/macros/package_config.json'
+$executores = Join-Path $caso '.dart_tool/dartforge/macros'
 $log = Join-Path $trabalho 'compile-native.txt'
 
 New-Item -ItemType Directory -Force -Path $trabalho | Out-Null
@@ -24,9 +23,12 @@ try {
 finally {
     Pop-Location
 }
-if (!(Test-Path -LiteralPath $bootstrap) -or !(Test-Path -LiteralPath $pacotes)) {
-    throw 'bootstrap ou package_config do dfexec/1 ausente'
-}
+# A pasta do executor tem como nome a chave do que ele importa.
+$bootstrap = Get-ChildItem -Path (Join-Path $executores '*/bootstrap.dart') |
+    Sort-Object LastWriteTime | Select-Object -Last 1 -ExpandProperty FullName
+if (!$bootstrap) { throw 'bootstrap do dfexec/1 ausente' }
+$pacotes = Join-Path (Split-Path -Parent $bootstrap) 'package_config.json'
+if (!(Test-Path -LiteralPath $pacotes)) { throw 'package_config do dfexec/1 ausente' }
 
 & $binario compile-native $bootstrap -o (Join-Path $trabalho 'invalido.exe') `
     --enable-experiment=desconhecido *> (Join-Path $trabalho 'parser.txt')

@@ -52,8 +52,14 @@ fn of_user(path: &Path) -> bool {
 /// Dates `file`, a file of the user's cache that is read, for [`Kept::limit`].
 pub fn used(file: &Path) {
     if of_user(file) {
-        date(file, SystemTime::now());
+        used_in(file);
     }
+}
+
+/// [`used`] for a folder of the compiler outside the user's cache
+/// ([`Kept::limit_in`]).
+pub fn used_in(file: &Path) {
+    date(file, SystemTime::now());
 }
 
 fn date(file: &Path, now: SystemTime) {
@@ -82,8 +88,14 @@ impl Kept {
     /// nothing outside the user's cache. What cannot be removed stays for the next time.
     pub fn limit(&self, dir: &Path, written: &Path) {
         if of_user(dir) {
-            self.limit_at(dir, written, SystemTime::now());
+            self.limit_in(dir, written);
         }
+    }
+
+    /// [`Kept::limit`] for a folder of the compiler outside the user's cache, such as
+    /// one in the `.dart_tool` of a project.
+    pub fn limit_in(&self, dir: &Path, written: &Path) {
+        self.limit_at(dir, written, SystemTime::now());
     }
 
     /// [`Kept::limit`] where a run makes many entries: only after the first one.
