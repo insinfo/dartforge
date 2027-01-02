@@ -220,10 +220,15 @@ impl ProgramResult {
     /// The versioned expected output of a `// vm-wrong:` or `// sdk-wrong:`
     /// program, with the line ending of the main executor: the native VM on
     /// Windows writes `print` with `\r\n`, and so does the native back end;
-    /// the file has `\n`.
+    /// the file has `\n`. A VM that refuses the program writes no line, and
+    /// then the line ending is that of the native back end.
     pub fn expected(&self) -> Option<Cow<'_, Output>> {
         let expected = self.program.expected.as_ref()?;
-        Some(if self.native && self.dart.stdout.contains("\r\n") {
+        let writes = match &self.forge {
+            Some(forge) if !self.dart.stdout.contains('\n') => forge,
+            _ => &self.dart,
+        };
+        Some(if self.native && writes.stdout.contains("\r\n") {
             Cow::Owned(Output {
                 stdout: expected.stdout.replace('\n', "\r\n"),
                 ..expected.clone()
@@ -1313,6 +1318,31 @@ mod tests {
         r.forge = Some(s("TypeError\n", 0));
         let text = format_report(&[r]);
         assert!(text.contains("ok     vmw"), "{text}");
+    }
+
+    /// On Windows, of a program that the VM refuses: the line ending of the
+    /// expected output is that of the native back end, and the text still counts.
+    #[test]
+    fn a_program_that_the_vm_refuses_on_windows() {
+        let mut program = Program::test("sdkw");
+        program.sdk_wrong = Some("UP30, language specification, \"Types\": reason".into());
+        program.expected = Some(s("one\ntwo\n", 0));
+        let mut r = ProgramResult {
+            program,
+            dart: s("", 254),
+            ddc: s("", 0),
+            forge: Some(s("one\r\ntwo\r\n", 0)),
+            native: true,
+            production: None,
+            production_oracle: None,
+            jit: None,
+            alternative: None,
+        };
+        assert_eq!(r.forge_vs_reference(), None);
+        r.forge = Some(s("one\r\nthree\r\n", 0));
+        assert!(r.forge_vs_reference().is_some());
+        r.forge = Some(s("one\ntwo\n", 0));
+        assert_eq!(r.forge_vs_reference(), None);
     }
 
     /// A `// sdk-wrong:` program: the VM and DDC are not compared with each
