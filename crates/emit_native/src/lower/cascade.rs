@@ -31,7 +31,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ast::ExprKind::List { const_: false, .. }
                 if !null_aware && !self.in_const_context && !self.ctx.arc_memory =>
             {
-                self.literal_element_types(target).first().copied()
+                let element = self.literal_element_types(target).first().copied();
+                element.map(|t| self.ctx.erase(t))
             }
             _ => None,
         };

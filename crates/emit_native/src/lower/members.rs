@@ -1003,49 +1003,56 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// the `E` of its `Iterable<E>` (its `Stream<E>`, in an `await for`), also
     /// through a subtype (`Set<dynamic>`) or the bound of a type parameter.
     pub(super) fn iterates_dynamic(&self, ty: TypeId, stream: bool) -> bool {
-        use dartforge_types::table::Type as T;
         let core = &self.ctx.core;
         let source = if stream {
             core.stream_class
         } else {
             core.iterable_class
         };
-        let (Some(source), T::Interface { class, args, .. }) = (source, self.ctx.table.get(ty))
-        else {
-            return match self.ctx.table.get(ty) {
-                T::Dynamic => true,
-                T::Intersection { bound, .. } => self.iterates_dynamic(*bound, stream),
-                T::TypeParameter { param, .. } => {
-                    self.iterates_dynamic(self.ctx.table.param(*param).bound, stream)
-                }
-                _ => false,
-            };
+        source.is_some_and(|s| self.dynamic_arguments(ty, s).first() == Some(&true))
+    }
+
+    /// Which type arguments of `source` are `dynamic` in a value of type `ty`, which is one:
+    /// all of them in a `dynamic` value, and none where `ty` does not tell.
+    pub(super) fn dynamic_arguments(&self, ty: TypeId, source: ClassId) -> Vec<bool> {
+        use dartforge_types::table::Type as T;
+        let dynamic = |t: &TypeId| *t == self.ctx.core.dynamic_;
+        let (class, args) = match self.ctx.table.get(ty) {
+            T::Dynamic => {
+                let of_source = &self.ctx.outline.classes[source.0 as usize].type_params;
+                return vec![true; of_source.len()];
+            }
+            T::Intersection { bound, .. } => return self.dynamic_arguments(*bound, source),
+            T::TypeParameter { param, .. } => {
+                return self.dynamic_arguments(self.ctx.table.param(*param).bound, source);
+            }
+            T::Interface { class, args, .. }
+            | T::ExtensionType {
+                decl: class, args, ..
+            } => (*class, args),
+            _ => return Vec::new(),
         };
-        if *class == source {
-            return args.first() == Some(&core.dynamic_);
+        if class == source {
+            return args.iter().map(dynamic).collect();
         }
-        let Some(data) = self.ctx.outline.hierarchy.get(*class) else {
-            return false;
+        let Some(data) = self.ctx.outline.hierarchy.get(class) else {
+            return Vec::new();
         };
-        let Some(&model) = data.supertypes.get(&source) else {
-            return false;
-        };
-        let T::Interface {
+        let model = data.supertypes.get(&source).map(|&t| self.ctx.table.get(t));
+        let Some(T::Interface {
             args: of_source, ..
-        } = self.ctx.table.get(model)
+        }) = model
         else {
-            return false;
+            return Vec::new();
         };
-        match of_source.first().map(|&e| self.ctx.table.get(e)) {
-            Some(T::Dynamic) => true,
-            Some(T::TypeParameter { param, .. }) => data
-                .type_params
-                .iter()
+        let of_argument = |e: &TypeId| match self.ctx.table.get(*e) {
+            T::TypeParameter { param, .. } => (data.type_params.iter())
                 .position(|p| p == param)
                 .and_then(|i| args.get(i))
-                .is_some_and(|&a| a == core.dynamic_),
-            _ => false,
-        }
+                .is_some_and(dynamic),
+            _ => dynamic(e),
+        };
+        of_source.iter().map(of_argument).collect()
     }
 
     /// Instance member by name, going up the superclass chain.

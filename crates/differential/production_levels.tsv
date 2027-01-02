@@ -12,6 +12,7 @@
 3	250_late_anulavel_e_padroes_constantes	parameter check	`c.n = 1.5` through the covariant `late` field of a supertype no longer throws `TypeError`
 3	251_stubs_de_covariancia_e_instanciacoes_constantes	parameter check	the covariance stubs and checked tear-offs it calls with wrong arguments no longer throw `TypeError`
 3	253_downcasts_para_parametros_e_campos_de_record	implicit downcast	dynamic values assigned to typed parameters, locals and record fields are accepted instead of throwing `TypeError`
+3	1421_a_null_aware_element_that_is_dynamic	implicit downcast	a `dynamic` element of a typed literal (`?e`) is accepted instead of throwing `TypeError`, as in dart2js 3.14.5; the program is in `corpus/modern`
 3	254_mixins_de_classe_e_construtores_encaminhados	implicit downcast	`E<String>(value)` with `dynamic value = 0`: the forwarded constructor's argument is no longer checked
 3	257_casts_de_iteraveis_dinamicos_e_await	implicit downcast	spreads, `for-in` and `await` of dynamic values of the wrong type no longer throw `TypeError`
 3	259_limites_em_tear_offs_e_f_limitados	implicit downcast	the tear-off `c.foo` of a `C<int>` seen as `C<Object>`, assigned to `void Function(String)`, is no longer checked against its static type

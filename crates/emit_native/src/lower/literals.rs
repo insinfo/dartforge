@@ -9,10 +9,11 @@
 //! `_GrowableList` of the literal, the source `_Map`/`_Set`) and append.
 
 use super::fn_builder::FnBuilder;
+use crate::context::Context;
 use crate::hir::*;
 use dartforge_diagnostics::Span;
 use dartforge_frontend::ast::{self, CollectionElement, ExprId, ForInit};
-use dartforge_types::table::TypeId;
+use dartforge_types::table::{Type as StaticType, TypeId};
 
 /// From how many elements a constant literal goes in chunks
 /// (`FnBuilder::fill_in_chunks`).
@@ -73,6 +74,19 @@ struct TableEncoding {
     shape: Vec<i64>,
 }
 
+/// A `dynamic` value is of the static type `t` without a conversion: a top type, also
+/// through `FutureOr`.
+fn takes_anything(ctx: &Context, t: TypeId) -> bool {
+    /// `null`: a type around `t` already takes it, so `Object` is enough.
+    fn takes(ctx: &Context, t: TypeId, null: bool) -> bool {
+        match ctx.table.get(t) {
+            StaticType::FutureOr { arg, nullable } => takes(ctx, *arg, null || *nullable),
+            _ => super::typed_entry::is_top(ctx, t) || (null && t == ctx.core.object),
+        }
+    }
+    takes(ctx, t, false)
+}
+
 impl<'a, 'c> FnBuilder<'a, 'c> {
     /// Is the `{…}` literal a set (and not a map)? By the static type, or
     /// by the shape of the elements (an empty `{}` is a map).
@@ -105,11 +119,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         elements.iter().find_map(leaf).unwrap_or(false)
     }
 
-    /// Type arguments inferred for a collection literal, including contextual types.
+    /// Type arguments inferred for a collection literal, including contextual types, as
+    /// they are written: an extension type is not its representation.
     pub fn literal_element_types(&self, expr: ExprId) -> Vec<TypeId> {
         match self
             .ctx
-            .get_type(self.unit_id, expr)
+            .get_type_raw(self.unit_id, expr)
             .map(|t| self.ctx.table.get(t))
         {
             Some(dartforge_types::table::Type::Interface { args, .. }) => args.to_vec(),
@@ -880,6 +895,26 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         true
     }
 
+    /// The types that the elements of the spread of `value` (the keys and the values, in a
+    /// map) are converted to: those `expected` by the literal where the type of `value` says
+    /// that they are `dynamic`, and where that is not a conversion to anything.
+    fn spread_checks(&self, value: ExprId, map: bool, expected: &[TypeId]) -> [Option<TypeId>; 2] {
+        let core = &self.ctx.core;
+        let source = if map {
+            core.map_class
+        } else {
+            core.iterable_class
+        };
+        let dynamic = (self.ctx.get_type_raw(self.unit_id, value).zip(source))
+            .map_or_else(Vec::new, |(t, s)| self.dynamic_arguments(t, s));
+        [0usize, 1].map(|i| {
+            expected
+                .get(i)
+                .copied()
+                .filter(|&t| dynamic.get(i) == Some(&true) && !takes_anything(self.ctx, t))
+        })
+    }
+
     fn collection_element(
         &mut self,
         ast: &ast::Ast,
@@ -901,7 +936,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             CollectionElement::NullAwareExpression(e) => {
                 let v = self.lower_expr(ast, *e);
                 self.implicit_argument_cast(*e, &v);
-                self.if_non_null(v, |s, v| s.append(target.clone(), typ, v));
+                self.if_non_null(v, |s, v| {
+                    s.cast_literal_element(*e, &v, expected.first().copied());
+                    s.append(target.clone(), typ, v);
+                });
             }
             CollectionElement::MapEntry {
                 key,
@@ -962,18 +1000,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // `...d` with `d` dynamic: the CFE's desugaring, the cast of
                 // the source to `Iterable<dynamic>` (`Map<dynamic, dynamic>`)
                 // and the implicit cast of each element to the literal's type.
-                if self.dynamic_expression(*value) {
+                // The elements of a `List<dynamic>` are converted in the same way.
+                let of_anything = self.dynamic_expression(*value);
+                let to_check = self.spread_checks(*value, typ == Collection::Map, expected);
+                if of_anything || to_check.iter().any(Option::is_some) {
                     let element = |s: &mut Self, v: Operand, t: Option<TypeId>| {
-                        if let Some(t) = t.filter(|&t| !super::typed_entry::is_top(s.ctx, t))
-                            && !s.is_terminated()
-                        {
-                            let rti = s.type_rti(t);
-                            s.cast_rti_in(v.clone(), rti, super::rti::CastContext::Implicit);
+                        if let Some(t) = t {
+                            s.downcast_dynamic(&v, t);
                         }
                         v
                     };
                     let spread_dynamic = |s: &mut Self, f: Operand| {
-                        s.cast_dynamic_spread_source(&f, typ == Collection::Map, *null_aware);
+                        if of_anything {
+                            s.cast_dynamic_spread_source(&f, typ == Collection::Map, *null_aware);
+                        }
                         if s.is_terminated() {
                             return;
                         }
@@ -981,14 +1021,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             let entries = s.call_by_selector(f, "g:entries".to_string(), &[]);
                             s.iterate_source(entries, &mut |s: &mut Self, e: Operand| {
                                 let k = s.call_by_selector(e.clone(), "g:key".to_string(), &[]);
-                                let k = element(s, k, expected.first().copied());
+                                let k = element(s, k, to_check[0]);
                                 let v = s.call_by_selector(e, "g:value".to_string(), &[]);
-                                let v = element(s, v, expected.get(1).copied());
+                                let v = element(s, v, to_check[1]);
                                 s.append_entry(target.clone(), k, v);
                             });
                         } else {
                             s.iterate_source(f, &mut |s: &mut Self, x: Operand| {
-                                let x = element(s, x, expected.first().copied());
+                                let x = element(s, x, to_check[0]);
                                 s.append(target.clone(), typ, x);
                             });
                         }

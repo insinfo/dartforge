@@ -3987,7 +3987,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // A `dynamic` element in a typed target: the implicit cast of each
         // element (the CFE puts it in the assignment to the loop variable), with the
         // message of the cast, before converting to the representation.
-        let dynamic_element = (self.ctx.get_type(self.unit_id, iterable))
+        let dynamic_element = (self.ctx.get_type_raw(self.unit_id, iterable))
             .is_some_and(|t| self.iterates_dynamic(t, stream));
         match target {
             ForInTarget::Declared {
