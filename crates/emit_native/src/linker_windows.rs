@@ -141,6 +141,7 @@ pub const IMPORTS: &[(&str, &[&str])] = &[
             "LoadLibraryW",
             "LockFileEx",
             "MoveFileExW",
+            "MoveFileW",
             "MultiByteToWideChar",
             "OpenProcess",
             "PostQueuedCompletionStatus",
@@ -1232,6 +1233,39 @@ mod tests {
         all.sort_unstable();
         all.dedup();
         assert_eq!(all.len(), total);
+    }
+
+    /// A function of Windows that the runtime declares and no list has is only missed when a
+    /// program links on Windows: this finds it on any machine.
+    #[test]
+    fn the_functions_the_runtime_declares_are_imported() {
+        // Of a measure of the runtime's own tests.
+        const ONLY_IN_TESTS: &[&str] = &["HeapSummary"];
+        let listed = |name: &str| IMPORTS.iter().any(|(_, names)| names.contains(&name));
+        let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../runtime/src");
+        let mut declared = std::collections::BTreeSet::new();
+        for file in std::fs::read_dir(sources).unwrap() {
+            let file = file.unwrap().path();
+            if file.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).unwrap();
+            for block in text.split("extern \"system\" {").skip(1) {
+                let block = block.split('}').next().unwrap();
+                let mut linked = None;
+                for line in block.lines().filter_map(|l| l.split("//").next()) {
+                    if let Some((_, name)) = line.split_once("link_name = \"") {
+                        linked = name.split('"').next();
+                    } else if let Some((_, rest)) = line.split_once("fn ") {
+                        let name = linked.take().or(rest.split('(').next()).unwrap();
+                        declared.insert(name.to_string());
+                    }
+                }
+            }
+        }
+        assert!(declared.len() > 100, "{declared:?}");
+        declared.retain(|name| !listed(name) && !ONLY_IN_TESTS.contains(&name.as_str()));
+        assert!(declared.is_empty(), "missing in `IMPORTS`: {declared:?}");
     }
 
     /// The names exported by a DLL (the PE export table).
