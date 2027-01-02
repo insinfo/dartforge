@@ -223,6 +223,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP262 | dart2js | resultado errado sem aviso | um `break` de bloco que passa por dois `try` perde a escrita do `finally` de fora, e com `await` no `finally` outro objeto é escrito no lugar | continua no 3.14.5 | não buscado |
 | UP255 | dartdevc | resultado errado sem aviso | um mapa ou conjunto comum (`{}`, `LinkedHashMap`, `HashMap`, `LinkedHashSet`, `HashSet`) guarda um `NaN` só, onde `NaN == NaN` é falso e a VM guarda cada um; as cópias (`Map.of`, `toSet`) também | continua no 3.14.5 | não buscado |
 | UP256 | VM | parada de programa válido | `entries` de um `LinkedHashMap` com uma chave `NaN` lança `TypeError` ao ser percorrido (procura o valor de cada chave) | corrigido no 3.14.5 | não buscado |
+| UP266 | dartdevc | resultado errado sem aviso | `super.m == m` dá `true` quando uma interface torna `covariant` o parâmetro do método herdado, cujo tipo é o parâmetro de tipo da classe: a classe tem um método próprio, e os dois não são o mesmo | corrigido no 3.14.5 | não buscado |
+| UP267 | dartdevc | resultado errado sem aviso | um método genérico de um *mixin* não confere o argumento de tipo contra o limite que a interface torna covariante: `o.make<String>()` roda com `S extends num` | continua no 3.14.5 quando a superclasse também tem o método | não buscado |
 
 ## Texto para as issues
 
@@ -4372,6 +4374,75 @@ void main() {
 - **Actual:** the VM 3.6.2 prints `1` and throws "type 'Null' is not a subtype of type 'int' in type cast".
 - **Notes:** in 3.6.2 `entries` is that of `MapBase`, `keys.map((key) => MapEntry(key, this[key] as V))`, and `this[NaN]` is `null`. Fixed in 3.14.5.
 - *Origem:* JS401, 02/01/2027; o dartforge segue o 3.6.2 em `entries` e não usa `entries` no espalhamento `{...m}`.
+
+### UP266
+
+**dartdevc 3.6.2: `super.m == m` is true when an interface makes the parameter of the inherited method covariant**
+
+```dart
+class Base<T> {
+  String put(T a) => '$a';
+  String plain(num a) => '$a';
+}
+
+abstract class Loose<T> {
+  String put(covariant T a);
+  String plain(T a);
+}
+
+class Both extends Base<num> implements Loose<num> {
+  bool get same => super.put == put;
+  bool get samePlain => super.plain == plain;
+}
+
+void main() {
+  print(Both().same);
+  print(Both().samePlain);
+}
+```
+
+- **Expected:** `false` and `false`, as `dart run` and dart2js 3.6.2 and 3.14.5 print: the class has a method of its own, which checks the argument, over the inherited one.
+- **Actual:** dartdevc 3.6.2 prints `true` and `false`. dartdevc 3.14.5 is right.
+- *Origem:* `corpus/js/1352_a_class_adds_a_reason_to_check`, 02/01/2027.
+
+### UP267
+
+**dartdevc: the method of a mixin does not check its type argument against the bound that the interface makes covariant**
+
+```dart
+class Base {
+  String make<S extends num>() => 'Base $S';
+}
+
+mixin Mixed {
+  String make<S extends num>() => 'Mixed $S';
+}
+
+abstract class Loose<T> {
+  String make<S extends T>();
+}
+
+class Over extends Base implements Loose<num> {}
+
+class Both extends Over with Mixed {}
+
+class Direct = Object with Mixed implements Loose<num>;
+
+void main() {
+  for (final Loose<Object?> o in [Over(), Direct(), Both()]) {
+    try {
+      print(o.make<String>());
+    } on TypeError {
+      print('TypeError');
+    }
+  }
+}
+```
+
+- **Expected:** `TypeError` three times, as dart2js 3.6.2 and 3.14.5 and the VM 3.14.5 print.
+- **Actual:** dartdevc 3.6.2 prints `Base String`, `Mixed String` and `Mixed String`; dartdevc 3.14.5 prints `TypeError`, `TypeError` and `Mixed String`. The VM 3.6.2 prints `Base String` and then `TypeError` twice.
+- **Notes:** the same family as UP222, with the bound in the place of the type of the parameter.
+- *Origem:* `corpus/js/1353_a_bound_that_only_the_interface_makes_covariant`, 02/01/2027.
 
 ## Como repetir
 
