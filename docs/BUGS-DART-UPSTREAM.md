@@ -214,6 +214,10 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP210 | Compilador comum (CFE) | parada do compilador | um membro externo de uma extensão genérica com `@Native` para o compilador ao gravar o programa (`StructuralParameter … is not indexed`) | continua no 3.14.5 | não buscado |
 | UP211 | Compilador comum (CFE) | parada do compilador | uma variável externa com `@Native<Pointer<Void>?>` para o compilador (`Invalid type InterfaceType(Pointer<Void>?)`) | só no 3.14.5; o 3.6.2 compila | não buscado |
 | UP250 | Compilador comum (CFE) | programa válido recusado | dentro de uma extensão, o nome simples de uma variável `external` dela não é achado | corrigido no 3.14.5 | não buscado |
+| UP252 | dart2js | resultado errado sem aviso | a escrita dinâmica num setter que reescreve um campo herdado não confere o tipo: `(B() as dynamic).a = 'x'`, com `set a(int v)`, entra no setter | continua no 3.14.5 | não buscado |
+| UP257 | VM | resultado errado sem aviso | `<int?>[1] is List<FutureOr<int>?>` dá `false`, e o mesmo com `Future`; no 3.14.5, também `null is FutureOr<FutureOr<int>?>` quando o tipo vem de um parâmetro | continua no 3.14.5 | não buscado |
+| UP258 | dart2js | resultado errado sem aviso | uma lista de JavaScript congelada (`Object.freeze`) tem outro `hashCode` a cada leitura: um `Set` e um `Map` não a acham | continua no 3.14.5 | não buscado |
+| UP259 | Compilador comum (CFE) e analyzer | programa válido recusado | `case (int, int) Function(int) f`: um padrão sem `final` com uma função que devolve um *record* é recusado; com `final` é aceito | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -4536,6 +4540,104 @@ void main() {
 - **Expected:** `NoSuchMethodError`, from the getter without an implementation, as in 3.14.5; `this.a` in the same place gives it in 3.6.2 too.
 - **Actual:** 3.6.2 refuses the program: `Undefined name 'a'`, and `Setter not found` for an assignment.
 - *Origem:* matriz de `dart:ffi` da N404 e da N423, 02/01/2027.
+
+### UP252
+
+**dart2js: a dynamic write to a setter that overrides a field does not check the value**
+
+```dart
+class A {
+  int a = 1;
+}
+
+class B extends A {
+  int get a => 2;
+  set a(int v) => print('set $v');
+}
+
+String write(dynamic o) {
+  try {
+    o.a = 'x';
+    return 'written';
+  } on TypeError {
+    return 'TypeError';
+  }
+}
+
+void main() {
+  print(write(A()));
+  print(write(B()));
+}
+```
+
+- **Expected:** `TypeError` twice, as in the VM: the parameter of `B.a=` is an `int`.
+- **Actual:** dart2js 3.6.2 and 3.14.5 at `-O1` and `-O2` print `TypeError`, `set x` and `written`: the setter runs with a `String` in its `int`.
+- **Notes:** With only `B` in the program, or with a setter that overrides a setter, the write is checked. At `-O3` and `-O4` the implicit checks are off.
+- *Origem:* matriz de membros reescritos, 02/01/2027.
+
+### UP257
+
+**VM: `int?` is not a subtype of `FutureOr<int>?` inside a type argument**
+
+```dart
+import 'dart:async';
+
+bool test<T>(Object? o) => o is T;
+
+void main() {
+  print(test<List<FutureOr<int>?>>(<int?>[1]));
+  print(test<Future<FutureOr<int>?>>(Future<int?>.value(1)));
+  print(test<FutureOr<FutureOr<int>?>>(null));
+}
+```
+
+- **Expected:** `true` three times, as in dart2js 3.6.2 and 3.14.5: `int?` is a subtype of `FutureOr<int>?`, because `int` and `Null` are.
+- **Actual:** `dart run` and `dart compile exe` 3.6.2 print `false`, `false`, `true`; 3.14.5 prints `false` three times.
+- **Notes:** `Class::IsSubtypeOf` (`runtime/vm/object.cc`) checks that `Null` is assignable to the type on the right, and then compares with the argument of `FutureOr` with the left side still nullable: `int?` and `int`. The third line has the cause of UP22: `NullIsAssignableTo` asks `UnwrapFutureOr()`, which goes through both `FutureOr` and loses the `?` of the inner one.
+- *Origem:* matriz de valores e tipos, 02/01/2027.
+
+### UP258
+
+**dart2js: the `hashCode` of a frozen JavaScript array changes at each read**
+
+```dart
+import 'dart:js_interop';
+@JS('Object.freeze')
+external JSObject freeze(JSObject o);
+void main() {
+  final Object a = freeze(<JSAny?>[1.toJS].toJS);
+  print(a.hashCode == a.hashCode);
+  print({a}.contains(a));
+  print({a: 1}[a]);
+  final Object b = freeze(JSObject());
+  print(b.hashCode == b.hashCode);
+  print({b}.contains(b));
+}
+```
+
+- **Expected:** `true`, `true`, `1`, `true`, `true`: the `hashCode` of an object does not change, as it does not for the frozen plain object.
+- **Actual:** dart2js 3.6.2 and 3.14.5, from `-O1` to `-O4`, print `false`, `false`, `null`, `true`, `true`.
+- **Notes:** `Primitives.objectHashCode` (`js_helper.dart`) keeps the random code in a property of the object. The write to a frozen object is ignored, and the next read makes another code.
+- *Origem:* matriz de valores de JavaScript, 02/01/2027.
+
+### UP259
+
+**CFE and analyzer: a pattern whose type is a function that returns a record is refused without `final`**
+
+```dart
+(int, int) pair(int a) => (a, a);
+
+void main() {
+  final Object o = pair;
+  if (o case final (int, int) Function(int) f) print(f(1));
+  if (o case (int, int) Function(int) f) print(f(2));
+}
+```
+
+- **Expected:** `(1, 1)` and `(2, 2)`: a variable pattern is an optional `final`, a type and a name.
+- **Actual:** 3.6.2 and 3.14.5 accept the first `if` and refuse the second: `Expected to find ')'` at `Function`.
+- **Notes:** `parsePrimaryPattern` (`parser_impl.dart`) takes the type that starts with `(` only when `isRecordType`, and the type here is a function type. `final` goes to `parseVariablePattern`, which takes any type.
+- *Origem:* matriz de tipos em padrões da FE168, 02/01/2027.
 
 ## Já relatados por outros
 
