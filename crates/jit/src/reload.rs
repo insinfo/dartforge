@@ -837,6 +837,15 @@ impl JitSession {
             message,
         })?;
         let encoded_plan = (!plan.is_empty()).then(|| crate::migration::encode(&plan));
+        // An object of a class that left the program keeps the fields it had, and the
+        // class may come back with others: the generation after this one compares them.
+        let mut kept_fields = fields.clone();
+        kept_fields.extend(
+            previous_fields
+                .iter()
+                .filter(|old| !fields.iter().any(|now| now.class == old.class))
+                .cloned(),
+        );
         // Publication redoes the program registrations (method tables,
         // RTI rules) when there was already a generation: the running program
         // has those of the previous one. The registration functions are entries of the
@@ -1297,7 +1306,7 @@ impl JitSession {
         module.layouts = layouts;
         module.async_frames = async_frames;
         module.class_names = class_names;
-        module.fields = fields;
+        module.fields = kept_fields;
         module.aliases.extend(new_aliases);
         module.published_list.extend(new_items);
         module.globals = globals;

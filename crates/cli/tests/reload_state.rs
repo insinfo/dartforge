@@ -626,6 +626,20 @@ fn cli_constants_follow_the_edit() {
     );
 }
 
+/// An object outlives its class, which comes back with other fields: it is an object of
+/// the new one, and the fields that both have keep their values.
+#[test]
+fn cli_a_class_that_comes_back_with_other_fields_finds_its_objects() {
+    check_live_versions(
+        "class_back",
+        &[
+            "v1 old 1 [D<int> 2]",
+            "v2 2",
+            "v3 true new null 1 [D<int> null 2] new null 5",
+        ],
+    );
+}
+
 /// A function that left the program chooses by the value of the enum, not by the
 /// index that the new text gives to it.
 #[test]
