@@ -15,7 +15,8 @@ extension type Meters(int v) {
 String run([int? extra]) {
   if (extra != null) {
     final m = extra as Meters;
-    return '${m.show()} ${Meters.half(2).show()}';
+    final halves = [4, 6].map(Meters.half);
+    return '${m.show()} ${Meters.half(2).show()} ${halves.map((h) => h.show())}';
   }
   return 'plain';
 }

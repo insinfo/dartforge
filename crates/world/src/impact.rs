@@ -2317,6 +2317,10 @@ fn static_member(
             if let Some(s) = setter {
                 fs.extend(class.static_members.get(&s).copied());
             }
+            // A static member is no constructor: a class that declares none
+            // ([`Engine::create`]) is not made by `C.name(..)`, and its object is not
+            // needed here.
+            let constructor = fs.is_empty();
             for f in fs {
                 m.use_function(f);
             }
@@ -2332,9 +2336,11 @@ fn static_member(
             }
             // A call (`C.name(..)`) or a tearoff (`C.name` without a call):
             // only the tearoff cites the static `_#name#tearOff`.
-            m.create(c, text, tearoff);
-            if tearoff {
-                m.use_constructor_function(c, text);
+            if constructor {
+                m.create(c, text, tearoff);
+                if tearoff {
+                    m.use_constructor_function(c, text);
+                }
             }
         }
         StaticTarget::Extension(x) => m.use_extension_static(x, name),
