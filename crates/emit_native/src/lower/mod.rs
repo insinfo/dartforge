@@ -46,6 +46,7 @@ mod primitive_clamp;
 pub mod primitive_const;
 mod primitive_multiply;
 pub mod records;
+pub mod reload_functions;
 mod reload_objects;
 pub mod reload_variables;
 pub mod rti;
@@ -173,12 +174,22 @@ fn owner_in_symbol(
 /// `=`; a constructor is `new` or `new:<name>`. The `main` of the entry
 /// library is `dart_main`. Inserting or reordering declarations does not change the
 /// symbol of any other: it is the key of the per-library object cache and of
-/// reload (hot reload R1).
+/// reload (hot reload R1). In a session that gets edits, a signature that the function did
+/// not have at first adds a number to it ([`reload_functions`]).
 pub fn symbol_of(ctx: &Context, fid: usize) -> String {
-    let f = &ctx.program.functions[fid];
     if ctx.entry_main == Some(fid) {
         return "dart_main".to_string();
     }
+    let path = function_path(ctx, fid);
+    match ctx.function_suffix(fid) {
+        Some(suffix) => path + suffix,
+        None => path,
+    }
+}
+
+/// The symbol of `fid` without the signature.
+fn function_path(ctx: &Context, fid: usize) -> String {
+    let f = &ctx.program.functions[fid];
     path_symbol(ctx, fid, f.library, f.class)
 }
 
@@ -1473,6 +1484,7 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
     }
     reload_variables::lower(ctx, &mut module);
     reload_objects::lower(ctx, &mut module);
+    reload_functions::lower(ctx, &mut module);
 
     keep_first_definitions(&mut module);
 

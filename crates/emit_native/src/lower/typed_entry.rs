@@ -48,7 +48,7 @@ use std::collections::HashMap;
 /// `t` does not mention a type parameter (neither of the class, nor of the function, nor the
 /// bound ones of a generic function type): the recipe is constant, so a value
 /// cast to it has exactly the static type.
-fn closed(ctx: &Context, t: TypeId) -> bool {
+pub(super) fn closed(ctx: &Context, t: TypeId) -> bool {
     match ctx.table.get(t) {
         T::TypeParameter { .. } | T::Intersection { .. } => false,
         T::Interface { args, .. } | T::ExtensionType { args, .. } => {

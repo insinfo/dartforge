@@ -910,6 +910,28 @@ fn cli_old_code_makes_objects_of_the_new_classes() {
     );
 }
 
+/// Code of an earlier version calls a function that has another signature now: the function
+/// of today runs when it serves the call, with the arguments and the result checked, and
+/// the last one that served it runs when it does not (`fewer`, `more`),
+/// also when a function becomes a getter or a getter a function (`called`, `read`).
+#[test]
+fn cli_old_code_calls_functions_with_another_signature() {
+    check_live_versions(
+        "signatures",
+        &[
+            "v1 result 1, result used 2, parameter 3, wider 3, narrower 1, optional 3, fewer 8, \
+             more 3, named 3, constructor D 3, constructor optional D 1, order 12, generic 3, \
+             text 3, called 1, read 1, static 1, method 1, this 1, extension 1, \
+             tear-off result 1, tear-off static 1",
+            "v2 result TypeError, result used TypeError, parameter TypeError, wider 13, \
+             narrower 2, optional 23, fewer 8, more 3, named 43, constructor D y 3, \
+             constructor optional D y 60, order 12, generic 3, text TypeError, \
+             called 1, read 1, static TypeError, method TypeError, this 50, extension TypeError, \
+             tear-off result TypeError, tear-off static TypeError",
+        ],
+    );
+}
+
 /// An exhaustive `switch` with an object of a class, or a value of an enum, that left
 /// the program: it goes on where that is sound, and throws where the code after it counts
 /// on one of the cases.

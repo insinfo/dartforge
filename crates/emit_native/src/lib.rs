@@ -504,6 +504,7 @@ fn emit_generation(
                 enum_values: llvm::refresh::ir_enum_values(ir),
                 guards: reload_guards::of_ir(ir),
                 variables: lower::reload_variables::of_ir(ir),
+                functions: lower::reload_functions::of_ir(ir),
                 environment: ir_environment(ir)?,
                 flags: ir_dart_flags(ir)?,
             })
@@ -574,6 +575,7 @@ struct PreviousGeneration {
     enum_values: Vec<hir::ConstantSlot>,
     guards: Vec<reload_guards::Guard>,
     variables: Vec<lower::reload_variables::VariableSlot>,
+    functions: Vec<lower::reload_functions::FunctionEntry>,
     environment: Option<dartforge_elements::environment::CompilationEnvironment>,
     flags: Option<DartFlags>,
 }
@@ -665,6 +667,7 @@ fn emit_ir_internal(
         previous_enum_values,
         previous_guards,
         previous_variables,
+        previous_functions,
     ) = match previous {
         Some(previous) => (
             previous.area,
@@ -679,8 +682,17 @@ fn emit_ir_internal(
             previous.enum_values,
             previous.guards,
             previous.variables,
+            previous.functions,
         ),
-        None => (None, None, Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        None => (
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ),
     };
     if let Some(v) = options.language_version {
         sdk.set_language(v).map_err(EmitError::Program)?;
@@ -964,7 +976,8 @@ fn emit_ir_internal(
     };
     let ctx = ctx
         .with_enum_names(llvm::refresh::EnumNames::new(&previous_enum_values))
-        .with_previous_variables(previous_variables);
+        .with_previous_variables(previous_variables)
+        .with_previous_functions(previous_functions);
     let front_duration = t_front.elapsed();
     let cpu_hir = dartforge_instrument::cpu_time();
 

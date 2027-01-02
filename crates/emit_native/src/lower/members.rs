@@ -2512,7 +2512,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 None
             };
             let rti = rti.unwrap_or(Operand::Constant(Constant::Int(0)));
-            let constructor = super::reload_objects::constructor_key(self, fid);
+            let constructor = super::reload_objects::constructor_key(self.ctx, fid);
             let obj = self.emit_call_with_check(
                 Instruction::CallStatic {
                     symbol,

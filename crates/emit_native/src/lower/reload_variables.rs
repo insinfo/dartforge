@@ -75,6 +75,16 @@ const LETTERS: [(Type, &str); 8] = [
     (Type::V2F64, "e"),
 ];
 
+/// The letter of `repr`.
+pub(super) fn letter_of(repr: Type) -> Option<&'static str> {
+    LETTERS.iter().find(|(t, _)| *t == repr).map(|(_, l)| *l)
+}
+
+/// The representation with the letter `letter`.
+pub(super) fn type_of(letter: &str) -> Option<Type> {
+    LETTERS.iter().find(|(_, l)| *l == letter).map(|(t, _)| *t)
+}
+
 /// The variables written in the IR of a generation.
 pub(crate) fn of_ir(ir: &str) -> Vec<VariableSlot> {
     ir.lines()
@@ -87,7 +97,7 @@ pub(crate) fn of_ir(ir: &str) -> Vec<VariableSlot> {
             Some(VariableSlot {
                 path,
                 suffix,
-                repr: LETTERS.iter().find(|(_, l)| *l == letter)?.0,
+                repr: type_of(letter)?,
                 recipe: unescape(parts.next()?)?,
                 started: state.contains('s'),
                 last: state.contains('l'),
@@ -99,8 +109,7 @@ pub(crate) fn of_ir(ir: &str) -> Vec<VariableSlot> {
 /// Writes `slots` into the IR `out`, for the next generation ([`of_ir`]).
 pub(crate) fn write(out: &mut String, slots: &[VariableSlot]) {
     for s in slots {
-        let letter = LETTERS.iter().find(|(t, _)| *t == s.repr).map(|(_, l)| l);
-        let Some(letter) = letter else {
+        let Some(letter) = letter_of(s.repr) else {
             continue;
         };
         writeln!(

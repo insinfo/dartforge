@@ -6,11 +6,12 @@
 //! not a part of the code around `C(…)`.
 //!
 //! The code then calls its constructor, whose last body stays where it was when the
-//! constructor leaves the program or takes other parameters. That body writes the fields
-//! that the class had, so the function makes no object for it: the creation throws a
-//! `NoSuchMethodError`.
+//! constructor leaves the program or does not serve the call any more. That body writes
+//! the fields that the class had, so the function makes no object for it: the creation
+//! throws a `NoSuchMethodError`.
 
 use super::fn_builder::FnBuilder;
+use super::reload_functions;
 use crate::context::Context;
 use crate::hir::*;
 use dartforge_elements::model::{ClassId, ClassKind, FunctionKind};
@@ -41,16 +42,10 @@ pub(super) fn maker(ctx: &Context, cid: ClassId) -> Option<String> {
     })
 }
 
-/// The entry of the constructor `fid`: its symbol and the registers of its parameters. A
-/// generation with the same ones defines the same entry again.
-pub(super) fn constructor_key(b: &FnBuilder, fid: usize) -> Operand {
-    let mut text = super::symbol_of(b.ctx, fid);
-    if let Some(data) = b.ctx.outline.functions.get(fid) {
-        for p in &data.parameters {
-            text.push_str(&format!(" {:?}", b.repr(p.ty)));
-        }
-    }
-    Operand::Constant(Constant::Int(super::closures::hash_name(&text)))
+/// The entry of the constructor `fid`, whose symbol says its parameters too
+/// (`reload_functions.rs`).
+pub(super) fn constructor_key(ctx: &Context, fid: usize) -> Operand {
+    reload_functions::symbol_number(&super::symbol_of(ctx, fid))
 }
 
 /// The class whose constructor makes the objects of `cid`: a named mixin application
@@ -106,8 +101,9 @@ pub(super) fn lower(ctx: &Context, module: &mut Module) {
         let of = constructed(ctx, cid);
         let known = constructors.get(&of).map_or(&[][..], Vec::as_slice);
         let make = b.new_block();
-        for &fid in known {
-            let key = constructor_key(&b, fid);
+        let symbols = (known.iter()).flat_map(|&f| reload_functions::constructor_symbols(ctx, f));
+        for symbol in symbols {
+            let key = reload_functions::symbol_number(&symbol);
             let next = b.new_block();
             let cond = b.emit(
                 Instruction::ICmp(ICmpOp::Eq, Operand::Val(constructor), key),

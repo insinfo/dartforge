@@ -1474,6 +1474,9 @@ pub struct Module {
     /// The variables of the program with the types that they had in the session, only in a
     /// module of the JIT (`; df.variable …`, `lower/reload_variables.rs`).
     pub variable_slots: Vec<crate::lower::reload_variables::VariableSlot>,
+    /// The functions of the program with the signatures that they had in the session, only
+    /// in one that gets edits (`; df.function …`, `lower/reload_functions.rs`).
+    pub function_entries: Vec<crate::lower::reload_functions::FunctionEntry>,
     /// The functions that the next generation may define again with another body, which may
     /// throw: the accessors of `variable_slots` and, in a session that gets edits, all
     /// those of the program (`lower::mark_replaceable`).

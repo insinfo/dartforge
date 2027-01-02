@@ -186,6 +186,12 @@ pub struct Context<'a> {
     variable_suffixes: std::sync::OnceLock<
         std::collections::HashMap<dartforge_elements::model::VariableId, String>,
     >,
+    /// The functions of the live generation, with the signatures that they had in the
+    /// session, and where those of each path are.
+    pub previous_functions: Vec<crate::lower::reload_functions::FunctionEntry>,
+    previous_function_places: std::collections::HashMap<String, Vec<usize>>,
+    /// What the signature of each function adds to its path ([`Context::function_suffix`]).
+    function_suffixes: std::sync::OnceLock<std::collections::HashMap<usize, String>>,
     /// The closed world of the program (`native_world.rs`): a program function or
     /// global outside it becomes a body that throws. `None`: no pruning
     /// (the SDK modules, `DARTFORGE_NO_PROGRAM_PRUNING=1`).
@@ -557,6 +563,9 @@ impl<'a> Context<'a> {
             enum_names: Default::default(),
             previous_variables: Vec::new(),
             variable_suffixes: std::sync::OnceLock::new(),
+            previous_functions: Vec::new(),
+            previous_function_places: std::collections::HashMap::new(),
+            function_suffixes: std::sync::OnceLock::new(),
             debug_info: None,
             dwarf: false,
             stack_trace: false,
@@ -781,6 +790,42 @@ impl<'a> Context<'a> {
         (self.variable_suffixes)
             .get_or_init(|| crate::lower::reload_variables::suffixes(self))
             .get(&id)
+            .map(String::as_str)
+    }
+
+    /// On a reload, the functions of the live generation.
+    pub fn with_previous_functions(
+        mut self,
+        functions: Vec<crate::lower::reload_functions::FunctionEntry>,
+    ) -> Self {
+        for (i, f) in functions.iter().enumerate() {
+            (self.previous_function_places)
+                .entry(f.path().to_string())
+                .or_default()
+                .push(i);
+        }
+        self.previous_functions = functions;
+        self
+    }
+
+    /// The signatures that the function of this path had in the session.
+    pub(crate) fn previous_functions_of(
+        &self,
+        path: &str,
+    ) -> impl Iterator<Item = &crate::lower::reload_functions::FunctionEntry> {
+        let places = self.previous_function_places.get(path);
+        (places.into_iter().flatten()).map(|&i| &self.previous_functions[i])
+    }
+
+    /// What the signature of the function `fid` of the program adds to its path, in a
+    /// session that gets edits (`lower/reload_functions.rs`).
+    pub(crate) fn function_suffix(&self, fid: usize) -> Option<&str> {
+        if !self.open_text || self.previous_functions.is_empty() {
+            return None;
+        }
+        (self.function_suffixes)
+            .get_or_init(|| crate::lower::reload_functions::suffixes(self))
+            .get(&fid)
             .map(String::as_str)
     }
 
