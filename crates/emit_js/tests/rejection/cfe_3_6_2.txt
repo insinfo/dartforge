@@ -4533,16 +4533,20 @@ class A { int m(covariant num n) => 1; }
 mixin M { int m(int n) => 2; }
 class F extends A with M {}
 void main() { print(F); }
-=== refused 3
+=== missed 3
 class A { int m({covariant num n = 0}) => 1; }
 mixin M { int m({int n = 1}) => 2; }
 class F extends A with M {}
 void main() { print(F); }
-=== refused 3
+// UP200 (sdk-wrong): the language makes the parameter of the mixin covariant, and the class
+// checks the value (corpus/js/1384).
+=== missed 3
 class A { set m(covariant num v) {} }
 mixin M { set m(int v) {} }
 class F extends A with M {}
 void main() { print(F); }
+// UP200 (sdk-wrong): the language makes the parameter of the mixin covariant, and the class
+// checks the value (corpus/js/1384).
 === accepted
 class A { covariant num m = 0; }
 mixin M { set m(int v) {} int get m => 1; }
@@ -4763,20 +4767,24 @@ void main() { print(F); }
 // lib.dart
 class A { int _m(covariant num n) => 1; }
 mixin M { int _m(int n) => 2; }
-=== refused 2
+=== missed 2
 import 'lib.dart';
 class F extends A with M {}
 void main() { print(F); }
 // lib.dart
 class A { int _m({covariant num n = 0}) => 1; }
 mixin M { int _m({int n = 1}) => 2; }
-=== refused 2
+// UP200 (sdk-wrong): the language makes the parameter of the mixin covariant, and the class
+// checks the value (corpus/js/1384).
+=== missed 2
 import 'lib.dart';
 class F extends A with M {}
 void main() { print(F); }
 // lib.dart
 class A { set _m(covariant num v) {} }
 mixin M { set _m(int v) {} }
+// UP200 (sdk-wrong): the language makes the parameter of the mixin covariant, and the class
+// checks the value (corpus/js/1384).
 === accepted
 import 'lib.dart';
 class F extends A with M {}
