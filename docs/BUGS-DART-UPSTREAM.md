@@ -219,6 +219,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP258 | dart2js | resultado errado sem aviso | uma lista de JavaScript congelada (`Object.freeze`) tem outro `hashCode` a cada leitura: um `Set` e um `Map` não a acham | continua no 3.14.5 | não buscado |
 | UP259 | Compilador comum (CFE) e analyzer | programa válido recusado | `case (int, int) Function(int) f`: um padrão sem `final` com uma função que devolve um *record* é recusado; com `final` é aceito | continua no 3.14.5 | não buscado |
 | UP253 | analyzer | programa válido recusado | o limite superior de dois tipos aninhados 100 níveis (`List<List<…int>>` e `List<List<…double>>`) sai `Object?` no 3.14.5, e devolver ou atribuir o resultado ao tipo de mesma forma com `num` dá `return_of_invalid_type`; com 99 níveis não dá, e o analyzer 3.6.2 e `dart run` 3.6.2 e 3.14.5 aceitam | regressão no 3.14.5 | não buscado |
+| UP260 | Compilador comum (CFE) | resultado errado sem aviso | a atribuição a um setter de `extension` ou de *extension type*, usada como valor, avalia o lado direito antes do objeto: `print(a().s = b())` chama `b` e depois `a` | continua no 3.14.5 | não buscado |
+| UP262 | dart2js | resultado errado sem aviso | um `break` de bloco que passa por dois `try` perde a escrita do `finally` de fora, e com `await` no `finally` outro objeto é escrito no lugar | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -4261,6 +4263,75 @@ void main() {
 - **Actual:** `dart analyze` 3.14.5 reports "A value of type 'Object?' can't be returned from the function 'f' because it has a return type of 'N99'" (`return_of_invalid_type`). With 99 levels (`I98`, `D98`, `N98`) it reports nothing.
 - **Notes:** the upper bound stops at a fixed nesting and answers `Object?` beyond it.
 - *Origem:* FE111 (limites de profundidade), 02/01/2027; o dartforge recusava o mesmo programa a partir de 257 níveis e passa a aceitá-lo em qualquer profundidade (`cli/tests/analyze_long_chains.rs`).
+
+### UP260
+
+**CFE: the assignment to an extension setter, used as a value, evaluates the right side first**
+
+```dart
+T v<T>(String s, T x) {
+  print(s);
+  return x;
+}
+
+class C {}
+
+extension E on C {
+  set s(int x) => print('s=$x');
+}
+
+extension type W(C c) {
+  set s(int x) => print('w=$x');
+}
+
+void main() {
+  final c = C();
+  v('a', c).s = v('b', 1);
+  print(v('a', c).s = v('b', 2));
+  print(W(v('a', c)).s = v('b', 3));
+}
+```
+
+- **Expected:** `a` and then `b` in each assignment: the receiver is evaluated before the right side.
+- **Actual:** the VM, `dart compile exe` and dart2js, 3.6.2 and 3.14.5, print `a`, `b` for the first assignment, a statement, and `b`, `a` for the other two, whose value is used.
+- **Notes:** An instance setter, `[]=` of the extension, `v?.s = x`, `v..s = x` and `E(v).s = x` have the right order.
+- *Origem:* matriz de ordem de avaliação, 02/01/2027.
+
+### UP262
+
+**dart2js: a write of a `finally` is lost after a `break` through two `try` statements**
+
+```dart
+String b = '';
+
+void f() {
+  for (var k = 0, h = () => k; k < 3; k++) {
+    block:
+    {
+      try {
+        try {
+          b += 't';
+          if (k == 1) break block;
+        } finally {}
+      } finally {
+        b += 'G';
+      }
+      b += 'z';
+    }
+    b += 'x';
+  }
+}
+
+void main() {
+  f();
+  print(b);
+}
+```
+
+- **Expected:** `tGzxtGxtGzx`, as in the VM and in dart2js at `-O0`.
+- **Actual:** dart2js 3.6.2 and 3.14.5, from `-O1` to `-O4`, print `tGzxtxtGzx`: the `G` of the second turn is lost.
+- **Notes:** The JavaScript keeps the value of `b` as it was at the `break`, and uses it after the block, where the `finally` has written another one. The program is right without the closure in the `for`, and with `continue` or `return` in the place of the `break`. Where the `finally` of an `async` function of this shape has an `await`, the text of a `StringBuffer` can become `Instance of '_Future<Null>'`.
+- *Origem:* matriz de fluxo de controle, 02/01/2027.
 
 ## Como repetir
 
