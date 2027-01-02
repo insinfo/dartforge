@@ -630,7 +630,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// A name as [`Self::temp`]'s, for who declares it: a temporary of the
     /// function is read through the context where a function inside it uses it
     /// (the elements of a literal are written in one), at every step of a loop.
-    fn loop_temp(&mut self) -> String {
+    pub(crate) fn loop_temp(&mut self) -> String {
         let n = format!("t${}", self.temp_counter);
         self.temp_counter += 1;
         n

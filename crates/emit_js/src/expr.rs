@@ -7557,10 +7557,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.uncoerced.insert(right);
                 let (r, rt) = self.emit_expr(right, expected.or(Some(&lt.non_null())));
                 let ty = self.ctx.lub(&lt.non_null(), &rt);
-                // A constant (or a plain name) is read twice instead of
-                // through a temporary: default values have no body to declare
-                // one in.
-                if self.in_const || crate::expr::is_simple(&l.code) {
+                // A plain name is read twice instead of through a temporary.
+                let simple = crate::expr::is_simple(&l.code);
+                // A constant has no body to declare a temporary in (a default
+                // value, a variable of the library), and its left operand is
+                // written once all the same: written twice, each `??` of a
+                // chain doubles the text (JS409).
+                if self.in_const && !simple {
+                    if self.ctx.legacy_browsers() {
+                        let t = self.loop_temp();
+                        let (l, r) = (l.at(P_ASSIGN), r.at(P_COND));
+                        let code = format!("({t} => {t} == null ? {r} : {t})({l})");
+                        return (Js::prim(code), ty);
+                    }
+                    let code = format!("{} ?? {}", l.at(P_BITOR), r.at(P_BITOR));
+                    return (Js::new(code, P_COND).paren(), ty);
+                }
+                if simple {
                     return (
                         Js::new(
                             format!(

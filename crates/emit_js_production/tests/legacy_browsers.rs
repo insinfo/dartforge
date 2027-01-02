@@ -487,6 +487,14 @@ fn null_aware_targets_are_evaluated_once() {
     );
 }
 
+/// A constant has no place for a temporary, and the older form of its `??` writes
+/// the left operand once too: a chain of 419 of them does not double the file at each one.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn a_chain_of_if_null_in_a_constant() {
+    check("constants", "corpus/js/1394_long_constants.dart", true);
+}
+
 /// `dart:js_interop`, `BigInt`, typed data, regular expressions and
 /// asynchronous generators: the parts of the SDK with JavaScript of their own.
 #[test]
