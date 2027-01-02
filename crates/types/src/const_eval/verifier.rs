@@ -305,6 +305,14 @@ pub fn the_verify(m: &mut Engine<'_>, lib: LibraryId) -> Vec<(UnitId, Diagnostic
     // The cycles come from the dependency graph, before any evaluation
     // (`computeConstants`).
     super::cycles::compute(m, lib);
+    verify_without_graph(m, lib)
+}
+
+/// [`the_verify`] with what the engine knows of the cycles.
+pub(super) fn verify_without_graph(
+    m: &mut Engine<'_>,
+    lib: LibraryId,
+) -> Vec<(UnitId, Diagnostic)> {
     let program = m.program;
     let mut the_fields = HashMap::new();
     let mut top = HashMap::new();

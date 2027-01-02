@@ -26,9 +26,9 @@ fn annotation_alias_constructors_keep_target_identity_and_constant_fields() {
         "class Future<T> {} class Stream<T> {}",
     )
     .unwrap();
-    std::fs::write(dir.path().join("markers.dart"), "class Marker { final String value; const Marker(this.value); const Marker.named(this.value); } typedef Alias = Marker; typedef Chain = Alias; class Box<T> { final T value; const Box(this.value); } typedef Fixed = Box<int>; typedef Generic<T> = Box<T>;").unwrap();
+    std::fs::write(dir.path().join("markers.dart"), "class Marker { final String value; const Marker(this.value); const Marker.named(this.value); } typedef Alias = Marker; typedef Chain = Alias; class Box<T> { final T value; const Box(this.value); } typedef Fixed = Box<int>; typedef Generic<T> = Box<T>; mixin Mixed {} class Forwarded = Marker with Mixed;").unwrap();
     let file = dir.path().join("main.dart");
-    std::fs::write(&file,"import 'markers.dart'; import 'markers.dart' as p; @p.Alias('first') class First {} @Chain.named('second') class Second {} @p.Alias.new('third') class Third {} @p.Fixed(42) class Fourth {} @p.Generic<String>('text') class Fifth {} void main() {}").unwrap();
+    std::fs::write(&file,"import 'markers.dart'; import 'markers.dart' as p; @p.Alias('first') class First {} @Chain.named('second') class Second {} @p.Alias.new('third') class Third {} @p.Fixed(42) class Fourth {} @p.Generic<String>('text') class Fifth {} @p.Generic('inferred') class Sixth {} @p.Forwarded.named('forwarded') class Seventh {} void main() {}").unwrap();
     let mut names = Interner::new();
     let layout = SdkLayout::load(&sdk, "dartdevc").unwrap();
     let program = load(&file, &layout, None, &mut names).unwrap();
@@ -93,5 +93,10 @@ fn annotation_alias_constructors_keep_target_identity_and_constant_fields() {
         found.get("text"),
         Some(&("Box".into(), vec!["String".into()]))
     );
-    assert_eq!(found.len(), 5);
+    assert_eq!(
+        found.get("inferred"),
+        Some(&("Box".into(), vec!["String".into()]))
+    );
+    assert_eq!(found.get("forwarded"), Some(&("Forwarded".into(), vec![])));
+    assert_eq!(found.len(), 7);
 }

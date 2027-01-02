@@ -8204,3 +8204,462 @@ class K { int call(int x) => x; } void main() { int Function(int)? f; f ??= (K()
 class K { int call(int x) => x; } Future<int Function(int)> f(bool b) async => b ? await K() : K(); void main() {}
 === accepted
 class K { int call(int x) => x; } int Function(int) f(bool b, dynamic d) => switch (b) { true => K(), false => d }; void main() {}
+=== accepted
+extension E on int { static const a = A(true); }
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(E.a.x != null);
+=== accepted
+extension E on int { Object u() => const A(true); }
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(1.u() is A);
+=== accepted
+class A { final Object? x; static u() => const A(true); const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(A.u() is A);
+=== refused 1
+class Z { final a = const A(true); }
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(Z().a is A);
+=== accepted
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+class Z { final a = const A(true); }
+void main() => print(Z().a is A);
+=== refused 1
+class A { final Object? x; A.n([Object? y = const A(true)]) : x = y; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(A.n().x is A);
+=== accepted
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; A.n([Object? y = const A(true)]) : x = y; }
+void main() => print(A.n().x is A);
+=== refused 2
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+@A(true)
+typedef T = int;
+void main() => print(T);
+=== refused 1
+@A(true)
+import "dart:math";
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(max(1, 2));
+=== accepted
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+@A(true)
+class Z {}
+void main() => print(Z() is Z);
+=== accepted
+class A { final Object? x; const A(@A(true) bool b) : x = b ? const A(false) : null; }
+void main() => print(const A(false).x);
+=== refused 1
+class A { final Object? x; @A(true) const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(const A(false).x);
+=== refused 1
+@A(true)
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(const A(false).x);
+=== accepted
+extension type T(int i) { Object u() => const A(true); }
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(T(1).u() is A);
+=== accepted
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+enum Z { a(A(true)); const Z(this.v); final Object v; }
+void main() => print(Z.a.v is A);
+=== refused 1
+enum Z { a(A(true)); const Z(this.v); final Object v; }
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(Z.a.v is A);
+=== refused 1
+class Z<@A(true) T> {}
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(Z<int>() is Z);
+=== accepted
+@A(true)
+extension E on int {}
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(1);
+=== refused 1
+class Z { static const a = A(true); }
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+final k = Z.a;
+void main() => print(k is A);
+=== accepted
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+mixin M {}
+class Z = Object with M;
+void u([Object? o = const A(true)]) => print(o is A);
+void main() => u();
+=== accepted
+void u() { const o = A(true); print(o.x is A); }
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => u();
+=== accepted
+class Z { static const a = false ? A(true) : 1; }
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(Z.a);
+=== refused 1
+class Z { static const a = true && identical(A(true), 1); }
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(Z.a);
+=== refused 1
+class Z { static const a = A(true); }
+class A { final Object? x; const A(bool b) : x = ((b) ? (const A(false)) : null); }
+void main() => print(Z.a is A);
+=== refused 1
+class Z { static const a = A(1); }
+class A { final Object? x; final Object? y; const A(int n) : x = n > 0, y = n == 1 ? const A(0) : n; }
+void main() => print(Z.a is A);
+=== accepted
+class Z { static const Object? r1 = P(); static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const P() : null; }
+class P { final Object? z, a; const P({this.z = const Q(false), this.a = 1}); }
+void main() { print(Z.r1); print(Z.r2.b); }
+=== refused 1
+class Z { static const Object? r1 = P(); static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const P() : null; }
+class P { final Object? a, z; const P({this.z = 1, this.a = const Q(false)}); }
+void main() { print(Z.r1); print(Z.r2.b); }
+=== refused 1
+class Z { static const Object? r1 = A(); static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const N() : null; }
+mixin M {}
+class A { final Object? x; const A([this.x = const Q(false)]); }
+class N = A with M;
+void main() { print(Z.r1); print(Z.r2.b); }
+=== accepted
+class Z { static const Object? r1 = A(); static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const A() : null; }
+class A { final Object? x; const A([this.x = const Q(false)]); }
+void main() { print(Z.r1); print(Z.r2.b); }
+=== refused 1
+class Z { static const Object? r1 = A(); static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const B() : null; }
+class A { final Object? x; const A([this.x = const Q(false)]); }
+class B extends A { const B([super.x]); }
+void main() { print(Z.r1); print(Z.r2.b); }
+=== accepted
+class Z {
+  static void m(Object? o) {
+    switch (o) {
+      case 1:
+        print(const Q(true));
+      case const P():
+        print('p');
+    }
+  }
+}
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const P() : null; }
+class P { final Object? z; const P([this.z = const Q(false)]); }
+void main() { Z.m(const P()); }
+=== refused 3
+class Z {
+  static void m(Object? o) {
+    print(const Q(true));
+    switch (o) {
+      case const P():
+        print('p');
+    }
+  }
+}
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const P() : null; }
+class P { final Object? z; const P([this.z = const Q(false)]); }
+void main() { Z.m(const P()); }
+=== refused 1
+class Z { static const Object? r1 = P<int>(); static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const P<int>() : null; }
+class P<T> { final Object? z; const P([this.z = const Q(false)]); }
+void main() { print(Z.r1); print(Z.r2.b); }
+=== refused 1
+class Z { static const Object? r1 = E.d(); static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E.d() : null; }
+extension type const E(Object? v) { const E.d([Object? z = const Q(false)]) : this(z); }
+void main() { print(Z.r1); print(Z.r2.b); }
+=== refused 1
+class Z { static const Object? r1 = W(1); static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E.d() : null; }
+class W { final int n; final Object? w; const W(this.n) : w = const E.d(); }
+extension type const E(Object? v) { const E.d([Object? z = const Q(false)]) : this(z); }
+void main() { print(Z.r1); print(Z.r2.b); }
+=== accepted
+class Z { static const Object? r1 = W(1); static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const P() : null; }
+class W { final int n; final Object? w; const W(this.n) : w = const P(); }
+class P { final Object? z; const P([this.z = const Q(false)]); }
+void main() { print(Z.r1); print(Z.r2.b); }
+=== refused 3
+class Z {
+  static int m(Object? o) => switch (o) {
+    1 => const Q(true).b ? 1 : 2,
+    const P() => 3,
+    _ => 4,
+  };
+}
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const P() : null; }
+class P { final Object? z; const P([this.z = const Q(false)]); }
+void main() { print(Z.m(const P())); }
+=== accepted
+class E extends A with M { const E(); }
+class Z { static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E() : null; }
+mixin M {}
+class A { final Object? x; const A([this.x = const Q(false)]); }
+void main() { print(Z.r2.b); }
+=== refused 1
+class Z { static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E() : null; }
+mixin M {}
+class A { final Object? x; const A([this.x = const Q(false)]); }
+class E extends A with M { const E(); }
+void main() { print(Z.r2.b); }
+=== refused 1
+void g() { print(const E.q(true)); }
+extension type const E(Object? v) { const E.q(bool b) : this(b ? const E.d() : null); const E.d([Object? z = const E.q(false)]) : this(z); }
+void main() { g(); }
+=== accepted
+extension type const E(Object? v) { const E.q(bool b) : this(b ? const E.d() : null); const E.d([Object? z = const E.q(false)]) : this(z); }
+void g() { print(const E.q(true)); }
+void main() { g(); }
+=== refused 1
+enum E { a(E.values); final Object? o; const E(this.o); }
+void main() { print(E.a); }
+=== accepted
+const Object? k = E.q(true);
+extension type const E(Object? v) { const E.q(bool b) : this(b ? const E.d() : null); const E.d([Object? z = const E.q(false)]) : this(z); }
+void main() { print(k); }
+=== accepted
+class E extends A with M { const E(); }
+mixin M {}
+class A { final Object? x; const A([this.x = const Q(false)]); }
+class Z { static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E() : null; }
+void main() { print(Z.r2.b); }
+=== accepted
+class Z { static const Object? r1 = P(); static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const P() : null; }
+class P { final Object? z, a; const P({this.a = const Q(false), this.z = 1}); }
+void main() { print(Z.r1); print(Z.r2.b); }
+=== refused 1
+class Z { static const Object? r1 = P(); static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E.d() : null; }
+class P { final Object? z; const P([this.z = const Q(false)]); }
+extension type const E(Object? v) { const E.d() : this(const P()); }
+void main() { print(Z.r1); print(Z.r2.b); }
+=== refused 1
+class Z { static const Object? r1 = Y.k; static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E.d() : null; }
+class Y { static const k = Q(false); }
+extension type const E(Object? v) { const E.d() : this(Y.k); }
+void main() { print(Z.r1); print(Z.r2.b); }
+=== accepted
+class Z { static const Object? r1 = Y.k; static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const D() : null; }
+class Y { static const k = Q(false); }
+class D { final Object? v; const D() : v = Y.k; }
+void main() { print(Z.r1); print(Z.r2.b); }
+=== refused 3
+mixin M {}
+class N = A with M;
+class A { final Object? x; const A.n() : x = const N.n(); }
+@N.n()
+void main() => print("annotated");
+=== refused 3
+mixin M {}
+class N = A with M;
+class A { final Object? x; const A.n() : x = const N.n(); }
+void main() => print(const N.n());
+=== refused 4
+mixin M {}
+class N = A with M;
+class A { final Object? x; const A.n() : x = k; }
+const A k = N.n();
+void main() => print(k);
+=== refused 2
+mixin M {}
+class A { final Object? x; const A.n() : x = const I(); }
+class N = A with M implements I;
+class I { const factory I() = N.n; }
+void main() => print(const I());
+=== refused 3
+mixin M {}
+class N = A with M;
+class A { final Object? x; const A() : x = const B(); }
+class B extends N { const B(); }
+void main() => print(const B());
+=== refused 3
+mixin M {}
+class N = A with M;
+class A { final Object? x; const A.n() : x = const B(); }
+class B extends N { const B() : super.n(); }
+void main() => print(const B());
+=== refused 1
+@A(true)
+class Z {}
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(Z);
+=== accepted
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+class Z { A f() => const A(true); }
+void main() => print(Z().f().x);
+=== refused 1
+class Z { A f() => const A(true); }
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(Z().f().x);
+=== accepted
+class Z { static const a = A(); }
+class A { final Object? x; const A() : x = false ? const A() : 1; }
+void main() => print(Z.a.x);
+=== refused 1
+enum Z { one(A(true)); final A a; const Z(this.a); }
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(Z.one.a.x);
+=== accepted
+extension type Z(int i) { static const a = A(true); }
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(Z.a.x);
+=== accepted
+class A { final bool b; final Object? x; const A(this.b) : x = b ? const A(false) : null; }
+class Z { final Object? y = const A(true); const Z(); }
+void main() => print((const Z().y as A).x);
+=== refused 1
+class Z { static const a = B(true); }
+mixin M {}
+class A { final Object? x; const A(bool b) : x = b ? const B(false) : null; }
+class N = A with M;
+class B extends N { const B(super.b); }
+void main() => print(Z.a.x);
+=== refused 1
+mixin Z { static const a = A(true); }
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(Z.a.x);
+=== refused 1
+class A { static const a = A(true); final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(A.a.x);
+=== refused 1
+class A { final Object? x; const A.first() : x = const A(true); const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(const A.first().x);
+=== accepted
+const a = A(true);
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(a.x);
+=== refused 1
+typedef T = @A(true) void Function();
+class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() { T? t; print(t); }
+=== refused 1
+class A { final Object? x; const A(int n) : x = n == 0 ? null : const A(n - 1); }
+void main() => print(const A(2).x);
+=== refused 1
+class A { final Object? x; const A(int n) : x = n == 0 ? null : A(n - 1); }
+void main() => print(const A(2).x);
+=== accepted
+class A { final Object? x; const A(int n) : this.b(n - 1); const A.b(int n) : x = n; }
+void main() => print(const A(2).x);
+=== accepted
+class A { final Object? x; const A(int n) : x = n; }
+class B extends A { const B(int n) : super(n + 1); }
+class C extends B { const C(int n) : super(n + 1); }
+void main() => print(const C(1).x);
+=== accepted
+class A<T> { final A<T>? x; const A(bool b) : x = b ? const A(false) : null; }
+void main() => print(const A<int>(true).x);
+=== refused 1
+class A<T> { final Object? x; const A(bool b) : x = b ? const A<List<T>>(false) : null; }
+void main() => print(const A<int>(true).x);
+=== refused 1
+class A { final Object? x; const A([this.x = const A()]); }
+void main() => print("not used");
+=== refused 1
+class A { final Object? x = const A(); const A(); }
+void main() => print("not used");
+=== refused 1
+class A { final Object? x; const A() : x = const A(); }
+void main() => print("not used");
+=== refused 1
+class A { final Object? x; const A.n() : x = const A.n(); }
+void main() => print("not used");
+=== accepted
+class Z {
+  static int f(Object o) => switch (o) { k => 1, _ => 0 };
+  static Object g() => const B(true);
+}
+class A { const A() : y = const B(false); final Object y; }
+class B { const B(bool b) : x = b ? const A() : null; final Object? x; }
+const k = A();
+void main() { print(Z.f(1)); print(Z.g()); }
+=== accepted
+class Z {
+  static int f(Object o) { switch (o) { case (k, 1): return 1; default: return 0; } }
+  static Object g() => const B(true);
+}
+class A { const A() : y = const B(false); final Object y; }
+class B { const B(bool b) : x = b ? const A() : null; final Object? x; }
+const k = A();
+void main() { print(Z.f(1)); print(Z.g()); }
+=== refused 3
+class Z {
+  static int f(Object o) => switch (o) { 1 => 1, _ => 0 };
+  static Object g() => const B(true);
+}
+class A { const A() : y = const B(false); final Object y; }
+class B { const B(bool b) : x = b ? const A() : null; final Object? x; }
+const k = A();
+void main() { print(Z.f(1)); print(Z.g()); }
+=== refused 1
+@N(true)
+class Z {}
+mixin M {}
+class N = A with M;
+class A { const A(bool b) : x = b ? const A(false) : null; final Object? x; }
+void main() {}
+=== accepted
+class Z {}
+mixin M {}
+class N = A with M;
+class A { const A(bool b) : x = b ? const A(false) : null; final Object? x; }
+void main() {}
+=== refused
+@S(true)
+class Z {}
+typedef S<X> = A<X>;
+class A<X> { const A(bool b) : x = b ? const A(false) : null; final Object? x; }
+void main() {}
+=== accepted
+class A {
+  const A(Duration d) : y = identical(d, const Duration(seconds: 1)) ? const A(Duration(seconds: 2)) : null;
+  final Object? y;
+}
+class Z { static Object f() => const A(Duration(seconds: 2)); }
+void main() { print(Z.f()); print((const A(Duration(seconds: 1))).y); }
+=== missed 1
+class Z { static Object f() => const A(Duration(seconds: 1)); }
+class A {
+  const A(Duration d) : y = identical(d, const Duration(seconds: 1)) ? const A(Duration(seconds: 2)) : null;
+  final Object? y;
+}
+void main() { print(Z.f()); }
+=== accepted
+class Z { static Object f() => const A(Duration(seconds: 3)); }
+class A {
+  const A(Duration d) : y = identical(d, const Duration(seconds: 1)) ? const A(Duration(seconds: 2)) : null;
+  final Object? y;
+}
+void main() { print(Z.f()); }
+=== accepted
+class Z { static Object f() => const A(Duration(seconds: 3)); }
+class A {
+  const A(Object d) : y = identical(d, const Duration(seconds: 1)) && identical(const A(Duration(seconds: 2)), 1);
+  final Object? y;
+}
+void main() { print(Z.f()); }
+=== accepted
+class Z { static Object f() => const A(Duration(seconds: 3)); }
+class A {
+  const A(Object d) : y = const [if (identical(Duration.zero, Duration(seconds: 1))) A(1)];
+  final Object? y;
+}
+void main() { print(Z.f()); }
+=== accepted
+import 'dart:convert';
+class Z { static Object f() => const A(JsonCodec()); }
+class A {
+  const A(Object d) : y = identical(d, utf8) ? const A(JsonEncoder()) : null;
+  final Object? y;
+}
+void main() { print(Z.f()); }

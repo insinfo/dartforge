@@ -142,6 +142,13 @@ pub struct State {
 }
 
 impl State {
+    /// Whether some constant is in a cycle.
+    pub(super) fn has_cycle(&self) -> bool {
+        !(self.constructors_in_cycle.is_empty()
+            && self.variables_in_cycle.is_empty()
+            && self.locals_in_cycle.is_empty())
+    }
+
     /// The constructor declared in member `mid` of unit `u`.
     pub fn constructor_of(
         &self,
@@ -193,7 +200,7 @@ pub fn compute(m: &mut Engine<'_>, lib: LibraryId) {
 }
 
 /// The written initializer of a top-level variable or a field.
-fn the_initializer(m: &Engine<'_>, v: VariableId) -> Option<(UnitId, ExprId)> {
+pub(super) fn the_initializer(m: &Engine<'_>, v: VariableId) -> Option<(UnitId, ExprId)> {
     match m.program.variable(v).node {
         VariableRef::TopLevel { unit, decl, index } => match &m.ast(unit).decl(decl).kind {
             DeclKind::Variables(l) => l
@@ -406,9 +413,9 @@ impl<'a> G<'_, 'a> {
                         // The target, `const` or not.
                         let the_key = constructor.map(|n| n.sym).or(empty);
                         let sup = program.class(cls).supertype_class;
-                        if let Some(g) = the_key.and_then(|c| {
-                            sup.and_then(|s| program.class(s).constructors.get(&c).copied())
-                        }) {
+                        if let Some(g) =
+                            the_key.and_then(|c| sup.and_then(|s| constructor_run_by(m, s, c)))
+                        {
                             deps.push(Target::Ctor(g));
                         }
                         deps.extend(self.references(unit, |p| {
@@ -443,8 +450,7 @@ impl<'a> G<'_, 'a> {
             // constructor, if it is `const` and the superclass is not `Object`.
             if let Some(sup) = declared_superclass(program, cls)
                 && Some(sup) != m.core.object_class
-                && let Some(g) =
-                    empty.and_then(|c| program.class(sup).constructors.get(&c).copied())
+                && let Some(g) = empty.and_then(|c| constructor_run_by(m, sup, c))
                 && program.function(program.public(g)).const_
             {
                 deps.push(Target::Ctor(g));
@@ -483,7 +489,16 @@ fn redirection_target(
         Some(n) => n.sym,
         None => m.interner.lookup("")?,
     };
-    program.class(tgt).constructors.get(&the_key).copied()
+    constructor_run_by(m, tgt, the_key)
+}
+
+/// The constructor that creating a `k` by its constructor `the_key` runs: one of `k`, or
+/// the one that a mixin application forwards. The analyzer has an element for the
+/// forwarder, whose only dependency is the forwarded one; one that is not `const`
+/// (`isConst`, a mixin with a field) has none.
+fn constructor_run_by(m: &Engine<'_>, k: ClassId, the_key: SymbolId) -> Option<FunctionElementId> {
+    let (f, owner) = m.program.constructor_or_forwarded(k, the_key)?;
+    (owner == k || super::forwards_const(m.program, m.table, k)).then_some(f)
 }
 
 /// The initializer of the local constant declared at `offset`.
@@ -861,12 +876,7 @@ impl<'p, 'a> Walk<'p, 'a> {
             if let Some(v) = the_name.and_then(|n| static_(k, n)) {
                 return Some(Target::Var(v));
             }
-            let the_key = the_name.or(empty)?;
-            program
-                .class(k)
-                .constructors
-                .get(&the_key)
-                .map(|f| Target::Ctor(*f))
+            constructor_run_by(self.m, k, the_name.or(empty)?).map(Target::Ctor)
         };
         let of_element = |el: Option<Element>, the_name: Option<SymbolId>| -> Option<Target> {
             match el? {
@@ -1162,14 +1172,34 @@ impl<'p, 'a> Walk<'p, 'a> {
         }
     }
 
+    /// The constructor that the creation `e` runs: its element, or the one that a mixin
+    /// application forwards, which inference does not record.
+    fn created_constructor(&self, e: ExprId) -> Option<FunctionElementId> {
+        let (m, u) = (self.m, self.u);
+        if let Some(Resolved::Constructor(f)) = m.resolved(u, e) {
+            return Some(*f);
+        }
+        let (f, created) = match &self.a.expr(e).kind {
+            ExprKind::InstanceCreation {
+                ty, constructor, ..
+            } => {
+                let name = m.program.written_constructor(u, *ty, *constructor);
+                m.forwarded_constructor(u, e, name.map(|n| n.sym))?
+            }
+            ExprKind::Call { target, .. } => m.forwarded_call(u, e, *target)?,
+            _ => return None,
+        };
+        m.forwards_const(created).then_some(f)
+    }
+
     /// An instance creation: `is_const` is the node's `isConst` (the written
     /// `const`, or the implicit creation in a constant context).
     fn creation(&mut self, e: ExprId, is_const: bool, in_const: bool, args: &'a ast::Arguments) {
         if self.references {
-            if is_const && let Some(Resolved::Constructor(f)) = self.m.resolved(self.u, e) {
+            if is_const && let Some(f) = self.created_constructor(e) {
                 let program = self.m.program;
-                if program.function(program.public(*f)).const_ {
-                    self.output.push(Target::Ctor(*f));
+                if program.function(program.public(f)).const_ {
+                    self.output.push(Target::Ctor(f));
                 }
             }
             for x in args.args.iter() {
@@ -1265,7 +1295,7 @@ impl<'p, 'a> Walk<'p, 'a> {
                     a.expr(*target).kind,
                     ExprKind::DotShorthand { const_: true, .. }
                 );
-                if matches!(self.m.resolved(u, e), Some(Resolved::Constructor(_)))
+                if self.created_constructor(e).is_some()
                     || const_shorthand && self.m.called_extension_primary(u, *target).is_some()
                 {
                     self.creation(e, in_const || const_shorthand, in_const, arguments);

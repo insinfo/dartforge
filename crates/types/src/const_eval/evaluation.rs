@@ -249,6 +249,8 @@ pub struct Engine<'a> {
     cyclic: HashSet<VariableId>,
     /// Default values already evaluated, by expression.
     patterns: HashMap<(UnitId, ExprId), Constant>,
+    /// The default values being evaluated ([`Self::default_value`]).
+    defaults_in_progress: HashSet<(UnitId, ExprId)>,
     /// The local constants of each unit, by the name's offset, computed once
     /// ([`Self::declared_constant`]).
     unit_locals: std::cell::RefCell<HashMap<UnitId, HashMap<usize, LocalConstant>>>,
@@ -279,6 +281,9 @@ pub struct Engine<'a> {
     /// runtime formatting contract can be reproduced at compile time.
     pub conservative_string_interpolation: bool,
     depth: u32,
+    /// The evaluation in the order of the front end, which decides what a cycle is
+    /// ([`super::replay`]).
+    pub(super) replay: Option<Box<super::replay::Replay>>,
     /// How many values with [`Value::unread`] were given: one that is not known and comes
     /// from them is not either.
     unread: usize,
@@ -321,6 +326,7 @@ impl<'a> Engine<'a> {
             vars_stack: Vec::new(),
             cyclic: HashSet::new(),
             patterns: HashMap::new(),
+            defaults_in_progress: HashSet::new(),
             unit_locals: std::cell::RefCell::new(HashMap::new()),
             locals: HashMap::new(),
             constructors_in_progress: Vec::new(),
@@ -333,6 +339,7 @@ impl<'a> Engine<'a> {
             parameters: std::cell::RefCell::new(HashMap::new()),
             conservative_string_interpolation: false,
             depth: 0,
+            replay: None,
             unread: 0,
             unknown_values: 0,
             compared: None,
@@ -863,6 +870,14 @@ impl<'a> Engine<'a> {
     /// `evaluateConstant`: `in_const` says whether the node is in a constant
     /// context (`inConstantContext`).
     pub fn evaluate(&mut self, cx: &Ctx, e: ExprId, in_const: bool) -> R {
+        if self.replay.is_some() {
+            return self.replayed(cx, e, in_const);
+        }
+        self.evaluate_node(cx, e, in_const)
+    }
+
+    /// [`Self::evaluate`], without a look at the cycles of a replay.
+    pub(super) fn evaluate_node(&mut self, cx: &Ctx, e: ExprId, in_const: bool) -> R {
         if self.depth > 400 {
             return self.generic(cx.unit, e, true);
         }
@@ -2272,7 +2287,16 @@ impl<'a> Engine<'a> {
         e: ExprId,
         in_const: bool,
     ) -> Result<Constant, Box<Invalid>> {
-        match self.evaluate(cx, e, in_const) {
+        let Some(r) = self.unless_circular(|m| m.evaluate(cx, e, in_const)) else {
+            let mut i = self.error(
+                cx.unit,
+                self.span(cx.unit, e),
+                c::RECURSIVE_COMPILE_TIME_CONSTANT,
+            );
+            i.avoid_report = true;
+            return Ok(Constant::Invalid(Box::new(i)));
+        };
+        match r {
             Constant::Invalid(i)
                 if !self.table.for_compile
                     || !i.of_evaluation()
@@ -4093,33 +4117,46 @@ impl<'a> Engine<'a> {
     /// order; an invalid constant invalidates the list (without its own
     /// report).
     fn enum_values(&mut self, u: UnitId, error_at: ExprId, k: ClassId) -> R {
+        let list = match self.replay {
+            Some(_) => Some(self.replayed_values(k)),
+            None => self.enum_list(k),
+        };
+        match list {
+            // An invalid constant (in a cycle with `values` itself, `e1(values)`):
+            // `values` becomes invalid like a `const` variable with an invalid
+            // result, silenced (`avoidReporting`, `evaluation.dart:1867-1878`).
+            Some(Constant::Invalid(_)) => {
+                let mut i = self.error(u, self.span(u, error_at), c::INVALID_CONSTANT);
+                i.unresolved = true;
+                i.avoid_report = true;
+                Constant::Invalid(Box::new(i))
+            }
+            Some(list) => list,
+            None => self.generic(u, error_at, true),
+        }
+    }
+
+    /// The constants of the enum `k`, or the error of one of them; `None` when one is being
+    /// computed.
+    pub(super) fn enum_list(&mut self, k: ClassId) -> Option<Constant> {
         let element = self.raw_enum(k);
         let element = self.erase(element);
         let typ = self.interface(self.core.list_class, vec![element]);
         let mut list = Vec::new();
         for v in self.program.class(k).enum_constants.clone() {
-            match self.variable_value(v) {
-                Some(Constant::Value(x)) => list.push(x),
-                // An invalid constant (in a cycle with `values` itself, `e1(values)`):
-                // `values` becomes invalid like a `const` variable with an invalid
-                // result, silenced (`avoidReporting`, `evaluation.dart:1867-1878`).
-                Some(Constant::Invalid(_)) => {
-                    let mut i = self.error(u, self.span(u, error_at), c::INVALID_CONSTANT);
-                    i.unresolved = true;
-                    i.avoid_report = true;
-                    return Constant::Invalid(Box::new(i));
-                }
-                None => return self.generic(u, error_at, true),
+            match self.variable_value(v)? {
+                Constant::Value(x) => list.push(x),
+                i => return Some(i),
             }
         }
-        Constant::Value(self.value(
+        Some(Constant::Value(self.value(
             typ,
             InstanceState::List {
                 element,
                 elements: Rc::new(list),
                 unknown: false,
             },
-        ))
+        )))
     }
 
     /// The static variable member `the_name` of `d` (enum constant or static
@@ -4224,13 +4261,29 @@ impl<'a> Engine<'a> {
                             .copied()
                     })
                     .collect::<Option<Vec<_>>>()?;
-                if explicit.len() != alias.type_params.len() {
-                    // Do not invent an instantiation when inference did not
-                    // record one for a generic alias with omitted arguments.
-                    return None;
-                }
-                let map = alias.type_params.iter().copied().zip(explicit).collect();
-                let typ = crate::ops::substitute(alias.target_type, &map, self.table);
+                let typ = if explicit.len() == alias.type_params.len() {
+                    let map = alias.type_params.iter().copied().zip(explicit).collect();
+                    crate::ops::substitute(alias.target_type, &map, self.table)
+                } else {
+                    // Omitted arguments: inference records those of the class. Without
+                    // a record, do not invent an instantiation.
+                    let Type::Interface { class, .. } = self.table.get(alias.target_type) else {
+                        return None;
+                    };
+                    let class = *class;
+                    let body = self.body.units.get(u.0 as usize)?;
+                    let args = body.instantiation(m.arguments.as_ref()?.span.start)?;
+                    let n = self.program.class(class).type_params.len();
+                    if !explicit.is_empty() || args.len() != n {
+                        return None;
+                    }
+                    let args = args.to_vec().into_boxed_slice();
+                    self.table.intern(Type::Interface {
+                        class,
+                        args,
+                        nullable: false,
+                    })
+                };
                 let Type::Interface {
                     class,
                     nullable: false,
@@ -4248,7 +4301,7 @@ impl<'a> Engine<'a> {
                 let the_key = mem
                     .filter(|name| self.interner.resolve(*name) != "new")
                     .or_else(|| self.interner.lookup(""))?;
-                let f = *self.program.class(c).constructors.get(&the_key)?;
+                let (f, _) = self.program.constructor_or_forwarded(c, the_key)?;
                 let n = self.program.class(c).type_params.len();
                 let args_list: Vec<TypeId> = match self
                     .body
@@ -4348,6 +4401,31 @@ impl<'a> Engine<'a> {
     }
 
     pub fn variable_value(&mut self, v: VariableId) -> Option<Constant> {
+        if self.replay.is_some() {
+            return self.replayed_variable(v);
+        }
+        self.value_of_variable(v)
+    }
+
+    /// The value of `v` that is kept: `None` without one, `Some(None)` while it is being
+    /// computed.
+    pub(super) fn kept_variable(&self, v: VariableId) -> Option<Option<&Constant>> {
+        self.vars.get(&v).map(|state| match state {
+            VarState::InProgress => None,
+            VarState::Ready(r) => Some(r),
+        })
+    }
+
+    pub(super) fn forget_variable(&mut self, v: VariableId) {
+        self.vars.remove(&v);
+    }
+
+    pub(super) fn keep_variable(&mut self, v: VariableId, value: Constant) {
+        self.vars.insert(v, VarState::Ready(value));
+    }
+
+    /// [`Self::variable_value`], without a look at the cycles of a replay.
+    pub(super) fn value_of_variable(&mut self, v: VariableId) -> Option<Constant> {
         match self.vars.get(&v) {
             Some(VarState::Ready(r)) => return Some(r.clone()),
             Some(VarState::InProgress) => {
@@ -4743,7 +4821,9 @@ impl<'a> Engine<'a> {
         let offset = self.body.units.get(u.0 as usize)?.local_declaration(e)?;
         // A local that is not `const`: the generic error.
         let declared = self.declared_constant(u, offset)?;
-        if let Some(r) = self.locals.get(&(u, offset)) {
+        if self.replay.is_none()
+            && let Some(r) = self.locals.get(&(u, offset))
+        {
             return Some(match r {
                 Some(Constant::Value(v)) => Constant::Value(v.clone()),
                 Some(Constant::Invalid(_)) => {
@@ -4775,7 +4855,9 @@ impl<'a> Engine<'a> {
         declared: LocalConstant,
     ) -> Constant {
         let offset = declared.name.start;
-        if let Some(Some(r)) = self.locals.get(&(u, offset)) {
+        if self.replay.is_none()
+            && let Some(Some(r)) = self.locals.get(&(u, offset))
+        {
             return r.clone();
         }
         if self.graph.locals_in_cycle.contains(&(u, offset)) {
@@ -4963,7 +5045,7 @@ impl<'a> Engine<'a> {
     }
 
     /// [`forwards_const`] of the class of `typ`.
-    fn forwards_const(&self, typ: TypeId) -> bool {
+    pub(super) fn forwards_const(&self, typ: TypeId) -> bool {
         let Type::Interface { class, .. } = self.table.get(typ) else {
             return false;
         };
@@ -5042,7 +5124,11 @@ impl<'a> Engine<'a> {
                 c::CONST_WITH_NON_CONST,
             )));
         }
-        if self.constructors_in_progress.contains(&f) || self.constructors_in_progress.len() > 64 {
+        let through = self.taken_through();
+        if self.replay.is_none()
+            && (self.constructors_in_progress.contains(&f)
+                || self.constructors_in_progress.len() > 64)
+        {
             return Constant::Value(self.unknown(typ));
         }
         // Arguments (`_valueOf`: an unresolved one is reported and becomes a
@@ -5134,7 +5220,15 @@ impl<'a> Engine<'a> {
         {
             return self.call_factory(error, f, typ, &positional_args, &named_args);
         }
+        if !self.replay_constructor(f) {
+            return Constant::Value(self.unknown(typ));
+        }
         self.constructors_in_progress.push(f);
+        let through = through.unwrap_or_else(|| self.application_of(typ, k));
+        let defaults = self.replayed_defaults(f, k, through, positional_args.len(), |name| {
+            named_args.iter().any(|(n, _, _)| *n == name)
+        });
+        let environment = self.enter_constructor(f, k);
         let r = self.call_generator(
             error,
             f,
@@ -5143,7 +5237,9 @@ impl<'a> Engine<'a> {
             positional_args,
             positional_targets,
             named_args,
+            defaults,
         );
+        self.leave_constructor(environment);
         self.constructors_in_progress.pop();
         r
     }
@@ -5595,6 +5691,7 @@ impl<'a> Engine<'a> {
         positional_args: Vec<Value>,
         positional_targets: Vec<Option<ArgumentTarget>>,
         named_args: Vec<NamedConstantArgument>,
+        mut defaults: HashMap<usize, Option<Value>>,
     ) -> R {
         let lib = self.program.function(f).library;
         // Substitution of the class's type parameters.
@@ -5734,17 +5831,16 @@ impl<'a> Engine<'a> {
             // Only an optional one (`isOptional`) receives the default; a missing
             // `required` named one is left without a value.
             if the_value.is_none() && p.kind != ast::ParameterKind::Required && !p.required {
-                the_value = match p.default_value {
-                    // `super.x` without a default: that of the super constructor's parameter.
-                    None if p.super_ => Some(
-                        self.inherited_default(f, i)
-                            .unwrap_or_else(|| Value::null(self.core)),
-                    ),
-                    None => Some(Value::null(self.core)),
-                    Some(d) => match self.default_value(cu, lib, d) {
-                        Constant::Value(v) => Some(v),
-                        Constant::Invalid(_) => None,
-                    },
+                the_value = match defaults.remove(&i) {
+                    Some(value) => value,
+                    None => {
+                        // The parameters are not the constructor: one of its defaults may
+                        // create with it, with that argument given.
+                        let constructor = self.constructors_in_progress.pop();
+                        let value = self.parameter_default(f, cu, lib, i, p);
+                        self.constructors_in_progress.extend(constructor);
+                        value
+                    }
                 };
             }
             let Some(the_value) = the_value else { continue };
@@ -5836,6 +5932,30 @@ impl<'a> Engine<'a> {
         self.finish_generator(g)
     }
 
+    /// The value of the parameter `i`, `p`, of the constructor `f` of unit `u`, without an
+    /// argument; `None` when its default is no constant.
+    pub(super) fn parameter_default(
+        &mut self,
+        f: FunctionElementId,
+        u: UnitId,
+        lib: LibraryId,
+        i: usize,
+        p: &ast::Parameter,
+    ) -> Option<Value> {
+        match p.default_value {
+            // `super.x` without a default: that of the super constructor's parameter.
+            None if p.super_ => Some(
+                self.inherited_default(f, i)
+                    .unwrap_or_else(|| Value::null(self.core)),
+            ),
+            None => Some(Value::null(self.core)),
+            Some(d) => match self.default_value(u, lib, d) {
+                Constant::Value(v) => Some(v),
+                Constant::Invalid(_) => None,
+            },
+        }
+    }
+
     /// The value of the parameter `i` of the constructor `f`, a `super.x` without
     /// a default of its own ([`crate::super_parameters`]); `None` is `null`. The
     /// analyzer takes the default of the superclass without looking at its type
@@ -5843,6 +5963,20 @@ impl<'a> Engine<'a> {
     /// `element.dart:1750-1761`), and then reports a mismatch; the CFE does not
     /// take one that does not fit.
     fn inherited_default(&mut self, f: FunctionElementId, i: usize) -> Option<Value> {
+        let (unit, e) = self.inherited_default_expression(f, i)?;
+        let library = self.program.unit(unit).library;
+        match self.default_value(unit, library, e) {
+            Constant::Value(v) => Some(v),
+            Constant::Invalid(_) => None,
+        }
+    }
+
+    /// The unit and the expression of [`Self::inherited_default`].
+    pub(super) fn inherited_default_expression(
+        &mut self,
+        f: FunctionElementId,
+        i: usize,
+    ) -> Option<(UnitId, ExprId)> {
         let (owner, index) = if self.table.for_compile {
             crate::super_parameters::inherited_default(
                 self.program,
@@ -5863,11 +5997,7 @@ impl<'a> Engine<'a> {
         let ast::MemberKind::Constructor(k) = &self.ast(unit).member(member).kind else {
             return None;
         };
-        let library = self.program.unit(unit).library;
-        match self.default_value(unit, library, k.parameters.get(index)?.default_value?) {
-            Constant::Value(v) => Some(v),
-            Constant::Invalid(_) => None,
-        }
+        Some((unit, k.parameters.get(index)?.default_value?))
     }
 
     /// `_checkInitializers`, `_checkSuperConstructorCall` and the object.
@@ -5989,6 +6119,7 @@ impl<'a> Engine<'a> {
                         if let Some(g) = tgt
                             && self.program.function(self.program.public(g)).const_
                         {
+                            self.replay_through(None);
                             let r = self.evaluate_call(
                                 &cxi,
                                 error,
@@ -6101,6 +6232,7 @@ impl<'a> Engine<'a> {
                 let written = self.outline.classes.get(k.0 as usize);
                 let mut super_type =
                     (written.and_then(|d| d.supertype)).unwrap_or(self.core.dynamic_);
+                let through = (owner != sup).then_some(sup);
                 if owner != sup {
                     let hierarchy = &self.outline.hierarchy;
                     super_type = hierarchy
@@ -6123,6 +6255,7 @@ impl<'a> Engine<'a> {
                             ..cxi.clone()
                         };
                         if super_positional_args.is_empty() && super_named_args.is_empty() {
+                            self.replay_through(through);
                             self.evaluate_call(
                                 &cx,
                                 error,
@@ -6144,6 +6277,7 @@ impl<'a> Engine<'a> {
                                     i => return i,
                                 }
                             }
+                            self.replay_through(through);
                             self.evaluate_call(
                                 &cx,
                                 error,
@@ -6157,17 +6291,20 @@ impl<'a> Engine<'a> {
                             )
                         }
                     }
-                    None => self.evaluate_call(
-                        &cxi,
-                        error,
-                        (g, super_type),
-                        &CallArguments::Values {
-                            positional: super_positional_args,
-                            named: super_named_args,
-                        },
-                        None,
-                        false,
-                    ),
+                    None => {
+                        self.replay_through(through);
+                        self.evaluate_call(
+                            &cxi,
+                            error,
+                            (g, super_type),
+                            &CallArguments::Values {
+                                positional: super_positional_args,
+                                named: super_named_args,
+                            },
+                            None,
+                            false,
+                        )
+                    }
                 };
                 match r {
                     Constant::Value(v) => the_fields.push((Field::Super, v)),
@@ -6219,14 +6356,24 @@ impl<'a> Engine<'a> {
 
     /// Default value of a parameter (cached by expression).
     fn default_value(&mut self, u: UnitId, lib: LibraryId, d: ExprId) -> Constant {
-        if let Some(r) = self.patterns.get(&(u, d)) {
-            return r.clone();
+        let kept = self.replay.is_none();
+        if kept {
+            if let Some(r) = self.patterns.get(&(u, d)) {
+                return r.clone();
+            }
+            // One that needs itself is not known.
+            if !self.defaults_in_progress.insert((u, d)) {
+                return Constant::Value(self.unknown(self.core.dynamic_));
+            }
         }
         let cx = Ctx::simple(u, lib);
         let saved = std::mem::take(&mut self.creation_args);
         let r = self.evaluate(&cx, d, false);
         self.creation_args = saved;
-        self.patterns.insert((u, d), r.clone());
+        if kept {
+            self.defaults_in_progress.remove(&(u, d));
+            self.patterns.insert((u, d), r.clone());
+        }
         r
     }
 
@@ -6463,9 +6610,15 @@ fn field_forbids_const(program: &Program, table: &TypeTable, m: ClassId) -> bool
 /// `const`: no mixin up to the class that declares it has a field.
 pub(crate) fn forwards_const(program: &Program, table: &TypeTable, class: ClassId) -> bool {
     let mut current = Some(class);
-    while let Some(k) = current.map(|c| program.class(c))
-        && k.kind == ClassKind::MixinApplication
-    {
+    // As many steps as `Program::constructors_class`: a class that is its own superclass
+    // is an error that leaves the chain circular.
+    for _ in 0..64 {
+        let Some(k) = current.map(|c| program.class(c)) else {
+            break;
+        };
+        if k.kind != ClassKind::MixinApplication {
+            break;
+        }
         let mut mixins = k.mixin_classes.iter();
         if mixins.any(|&m| field_forbids_const(program, table, m)) {
             return false;

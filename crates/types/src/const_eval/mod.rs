@@ -13,6 +13,7 @@ pub mod evaluation;
 pub mod exhaustiveness;
 pub mod graph;
 pub mod potential;
+mod replay;
 pub mod value;
 pub mod verifier;
 
@@ -76,6 +77,19 @@ pub fn verify(
     the_inferred: &HashSet<LibraryId>,
     libs: &[LibraryId],
 ) -> Vec<(UnitId, Diagnostic)> {
+    if table.for_compile {
+        return verify_program(
+            program,
+            interner,
+            table,
+            core,
+            outline,
+            body,
+            the_inferred,
+            libs,
+        )
+        .0;
+    }
     verify_with_crashes(
         program,
         interner,
@@ -87,6 +101,40 @@ pub fn verify(
         libs,
     )
     .0
+}
+
+/// [`verify`] for a compiler, and whether the analyzer's graph has a cycle. Then the
+/// errors are those of the front end, which accepts a cycle that ends ([`replay`]): they
+/// depend on every library of the user, and any of them may have one. `the_inferred`
+/// has to have them all.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_program(
+    program: &Program,
+    interner: &Interner,
+    table: &mut TypeTable,
+    core: &CoreTypes,
+    outline: &OutlineTypes,
+    body: &BodyTypes,
+    the_inferred: &HashSet<LibraryId>,
+    libs: &[LibraryId],
+) -> (Vec<(UnitId, Diagnostic)>, bool) {
+    let mut m =
+        evaluation::Engine::new(program, interner, table, core, outline, body, the_inferred);
+    let mut out = Vec::new();
+    for &lib in libs {
+        out.extend(verifier::the_verify(&mut m, lib));
+    }
+    if !m.table.for_compile || !m.graph.has_cycle() {
+        return (out, false);
+    }
+    drop(m);
+    let mut m =
+        evaluation::Engine::new(program, interner, table, core, outline, body, the_inferred);
+    let mut out = replay::run(&mut m);
+    for &lib in libs {
+        out.extend(verifier::verify_without_graph(&mut m, lib));
+    }
+    (out, true)
 }
 
 /// [`verify`], with the libraries on which analyzer 3.6.2 throws

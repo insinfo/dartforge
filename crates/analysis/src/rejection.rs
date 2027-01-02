@@ -269,9 +269,25 @@ pub struct Warnings {
     of_the_checks: Vec<(UnitId, Diagnostic)>,
     entries: Vec<Found>,
     outline: usize,
+    /// See [`Warnings::cyclic`].
+    cyclic: bool,
 }
 
 impl Warnings {
+    /// Whether a constant of the program needs itself, in some path that its
+    /// evaluation may take. Then an edit in one library can make an error in another
+    /// one, whose text did not change.
+    pub fn cyclic(&self) -> bool {
+        self.cyclic
+    }
+
+    /// Keeps, of the warnings that the checks gave, those of the libraries that `kept`
+    /// says.
+    pub fn retain_of_the_checks(&mut self, program: &Program, kept: impl Fn(LibraryId) -> bool) {
+        self.of_the_checks
+            .retain(|(u, _)| kept(program.unit(*u).library));
+    }
+
     /// Print the requested warnings and return the outline and body counts.
     ///
     /// ```
@@ -394,9 +410,11 @@ pub fn check(
         .filter(|l| judged[l.0 as usize])
         .collect();
     declaration_errors(a, &libraries, &mut found);
-    found.extend(dartforge_types::const_eval::verify(
+    let (constants, cyclic) = dartforge_types::const_eval::verify_program(
         program, a.interner, a.table, a.core, a.outline, a.bodies, a.inferred, &libraries,
-    ));
+    );
+    found.extend(constants);
+    warnings.cyclic = cyclic;
 
     if a.table.web_target {
         interop::errors(a, &libraries, &mut found);

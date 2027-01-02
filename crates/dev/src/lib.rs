@@ -20,7 +20,7 @@ pub mod ws;
 
 use dartforge_elements::environment::{CompilationEnvironment, EnvironmentTarget};
 use dartforge_elements::load::load_lenient_entries;
-use dartforge_elements::model::LibraryId;
+use dartforge_elements::model::{LibraryId, UnitId};
 use dartforge_elements::sdk::{LanguageOptions, SdkLayout};
 use dartforge_elements::{AnalyzedUnitCache, SdkCache};
 use dartforge_emit_js::rejection::{self, CompileError};
@@ -229,6 +229,9 @@ pub struct Session {
     emitting: bool,
     /// Much of the program was compiled since the last [`Session::settle`].
     unsettled: bool,
+    /// The last revision judged has a constant that needs itself in some path: every
+    /// library is judged at each edit ([`rejection::Warnings::cyclic`]).
+    cyclic_constants: bool,
     first: bool,
     /// Generation stages (build engine; later, macros). Empty when the
     /// project uses none: zero cost per edit.
@@ -365,6 +368,7 @@ impl Session {
             dirty: std::collections::HashSet::new(),
             emitting: false,
             unsettled: false,
+            cyclic_constants: false,
             first: true,
             stages,
             generated: None,
@@ -657,12 +661,18 @@ impl Session {
         rel.hashes = t.elapsed();
 
         let t = Instant::now();
-        let libraries: Vec<LibraryId> = match &affected {
-            None => (0..world.program.libraries.len() as u32)
+        let of_the_user = |world: &World| -> Vec<LibraryId> {
+            (0..world.program.libraries.len() as u32)
                 .map(LibraryId)
                 .filter(|l| !world.program.library(*l).is_sdk)
-                .collect(),
-            Some(libs) => libs.clone(),
+                .collect()
+        };
+        let compiling = affected.clone().unwrap_or_else(|| of_the_user(world));
+        let partial = affected.is_some() && !compiling.is_empty();
+        let libraries: Vec<LibraryId> = if partial && self.cyclic_constants {
+            of_the_user(world)
+        } else {
+            compiling.clone()
         };
         let (mut bodies, body_diags, body_units) = world.infer(&self.interner, &libraries);
         let mut inferred = libraries.iter().copied().collect();
@@ -678,16 +688,19 @@ impl Session {
         // Those of the other libraries were judged, and their warnings printed,
         // by the revision that compiled them.
         let mut compiled = vec![false; world.program.libraries.len()];
-        for l in &libraries {
+        for l in &compiling {
             compiled[l.0 as usize] = true;
         }
+        let of_compiled = |u: UnitId| compiled[world.program.unit(u).library.0 as usize];
         let mut typed: Vec<rejection::Found> = (world.outline_diagnostics.iter())
-            .filter(|(u, _)| compiled[world.program.unit(*u).library.0 as usize])
+            .filter(|(u, _)| of_compiled(*u))
             .map(|(u, d)| (Some(*u), d.clone()))
             .collect();
         let outline_count = typed.len();
-        typed.extend(body_units.into_iter().zip(body_diags));
-        let (errors, warnings) = rejection::check(
+        typed.extend(
+            (body_units.into_iter().zip(body_diags)).filter(|(u, _)| u.is_none_or(of_compiled)),
+        );
+        let (errors, mut warnings) = rejection::check(
             &mut rejection::Analyzed {
                 program: &world.program,
                 interner: &self.interner,
@@ -707,6 +720,19 @@ impl Session {
             dartforge_allocator::trim();
         }
         rel.errors = t.elapsed();
+        if warnings.cyclic() && partial && !self.cyclic_constants {
+            // The error may be in a library that was not judged.
+            self.cyclic_constants = true;
+            rel.body_changed.clear();
+            rel.api_changed.clear();
+            world.return_cited(&mut bodies, &lent);
+            world.return_bodies(bodies);
+            return self.compile_world(world, rel);
+        }
+        if !compiling.is_empty() {
+            self.cyclic_constants = warnings.cyclic();
+        }
+        warnings.retain_of_the_checks(&world.program, |l| compiled[l.0 as usize]);
         let result = if errors.is_empty() {
             let (outline, body) = warnings.print(&world.program);
             rel.type_warnings = outline + body;

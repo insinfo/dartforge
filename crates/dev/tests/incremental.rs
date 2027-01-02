@@ -424,6 +424,36 @@ fn constants_are_followed_across_libraries() {
     ]);
 }
 
+/// A constant that comes back to itself is refused or not by what was evaluated before it
+/// (FE109): an edit of `main.dart` makes an error in `c.dart`, which did not change.
+#[test]
+fn a_cycle_is_judged_in_the_whole_program() {
+    let r = |value: &str| {
+        format!(
+            "class B {{ final Object? y; const B(bool b) : y = b ? {value} : null; }}\n\
+             const k = B(false);\n"
+        )
+    };
+    let (cycle, line) = (r("k"), r("1"));
+    let c = "import 'r.dart';\nObject u() => const B(true);\n";
+    let main = |v: &str| {
+        format!("import 'c.dart';\nimport 'r.dart';\nvoid main() {{ print({v}); print(u()); }}\n")
+    };
+    let (reads, skips) = (main("k"), main("1"));
+    scenario(&[
+        (
+            &[("main.dart", &reads), ("c.dart", c), ("r.dart", &cycle)],
+            Loaded,
+        ),
+        (&[("main.dart", &skips)], Refused),
+        (&[("main.dart", &reads)], Kept),
+        (&[("main.dart", &skips), ("r.dart", &line)], Kept),
+        // The cycle is new, and the library that it refuses is not.
+        (&[("r.dart", &cycle)], Refused),
+        (&[("main.dart", &reads)], Kept),
+    ]);
+}
+
 /// The default value that a `super.x` takes is in another library, and has a
 /// private name and a type that only the body of that one gives.
 #[test]

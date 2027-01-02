@@ -506,6 +506,52 @@ const CASES: &[AnalyzerCase] = &[
             ("recursive_constant_constructor", 2, 27, 1),
         ],
     ),
+    // The constructors that a mixin application forwards are links of the graph (3.6.2 and 3.14.5).
+    // A cycle that ends is an error too; for a compiler it is not (`cfe_3_6_2.txt`).
+    (
+        "cycle_through_a_forwarded_super.dart",
+        "mixin M {}\nclass N = A with M;\nclass A { final Object? x; const A.n() : x = const B(); }\nclass B extends N { const B() : super.n(); }\nvoid main() => print(const B());\n",
+        &[
+            ("recursive_constant_constructor", 3, 34, 1),
+            ("recursive_constant_constructor", 4, 27, 1),
+        ],
+    ),
+    (
+        "cycle_through_an_implicit_super.dart",
+        "mixin M {}\nclass N = A with M;\nclass A { final Object? x; const A() : x = const B(); }\nclass B extends N { const B(); }\nvoid main() => print(const B());\n",
+        &[
+            ("recursive_constant_constructor", 3, 34, 1),
+            ("recursive_constant_constructor", 4, 27, 1),
+        ],
+    ),
+    (
+        "cycle_through_a_factory.dart",
+        "mixin M {}\nclass A { final Object? x; const A.n() : x = const I(); }\nclass N = A with M implements I;\nclass I { const factory I() = N.n; }\nvoid main() => print(const I());\n",
+        &[("recursive_constant_constructor", 2, 34, 1)],
+    ),
+    (
+        "cycle_through_an_annotation.dart",
+        "mixin M {}\nclass N = A with M;\nclass A { final Object? x; const A.n() : x = const N.n(); }\n@N.n()\nvoid main() => print(\"annotated\");\n",
+        &[("recursive_constant_constructor", 3, 34, 1)],
+    ),
+    (
+        "cycle_through_a_creation.dart",
+        "mixin M {}\nclass N = A with M;\nclass A { final Object? x; const A.n() : x = const N.n(); }\nvoid main() => print(const N.n());\n",
+        &[("recursive_constant_constructor", 3, 34, 1)],
+    ),
+    (
+        "cycle_through_an_implicit_creation.dart",
+        "mixin M {}\nclass N = A with M;\nclass A { final Object? x; const A.n() : x = k; }\nconst A k = N.n();\nvoid main() => print(k);\n",
+        &[
+            ("recursive_constant_constructor", 3, 34, 1),
+            ("recursive_compile_time_constant", 4, 9, 1),
+        ],
+    ),
+    (
+        "cycle_that_ends.dart",
+        "class A { final Object? x; const A(bool b) : x = b ? const A(false) : null; }\nclass Z { A f() => const A(true); }\nvoid main() => print(Z().f().x);\n",
+        &[("recursive_constant_constructor", 1, 34, 1)],
+    ),
     // What a deferred library holds is no constant, also behind the primary constructor of an
     // extension type and as the field of one (3.6.2 and 3.14.5).
     (
