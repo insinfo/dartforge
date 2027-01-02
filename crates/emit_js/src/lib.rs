@@ -1531,17 +1531,19 @@ dart._canonicalMember = function _canonicalMember(obj, name) {
         (
             "dart.tearoff = function tearoff(context, immediateMethodTargetOrLabel, property) {\n  if (context == null) context = _interceptors.jsNull;\n",
             r#"dart._checkModuleNullSafetyMode = function _checkModuleNullSafetyMode(isModuleSound) {};
-dart.bind = function bind(obj, name, method) {
+dart.bind = function bind(obj, name, method, providedType, holder) {
   if (obj == null) obj = _interceptors.jsNull;
   if (method == null) method = obj[name];
   if (typeof method != "function") return dart._lateTearoff(obj, null, name);
   let f = method.bind(obj);
   f._boundObject = obj;
   f._boundMethod = method;
-  let methodType = dart.getMethodType(obj, name);
+  if (holder == null) holder = dart.getTypeSignatureContainer(obj);
+  let methods = dart.getMethods(holder);
+  let methodType = providedType ?? (methods == null ? null : dart.rtiFromSignature(obj, methods[name]));
   if (methodType != null) {
     if (dart_rti.isGenericFunctionType(methodType)) {
-      f._defaultTypeArgs = dart.getMethodDefaultTypeArgs(obj, name);
+      f._defaultTypeArgs = dart.rtiFromSignature(obj, dart.getMethodsDefaultTypeArgs(holder)[name]);
     }
     f[dart._functionRti] = methodType;
   }

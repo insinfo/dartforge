@@ -33,21 +33,30 @@ Object tearoff(Object? context, Object? target, @notNull Object property) {
 }
 
 /// The tear-off of the method `name` of `obj`, or of `method`, when given, bound
-/// to `obj` (`super.name`).
-bind(obj, name, method, [providedType]) {
+/// to `obj` (`super.name`), whose type is the one of the class `holder`.
+bind(obj, name, method, [providedType, holder]) {
   if (obj == null) obj = jsNull;
   if (method == null) method = JS('', '#[#]', obj, name);
   var f = JS('', '#.bind(#)', method, obj);
   JS('', '#._boundObject = #', f, obj);
   JS('', '#._boundMethod = #', f, method);
-  var methodType = providedType ?? getMethodType(obj, name);
+  if (holder == null) holder = getTypeSignatureContainer(obj);
+  var methods = getMethods(holder);
+  var methodType =
+      providedType ??
+      (methods == null
+          ? null
+          : rtiFromSignature(obj, JS<Object?>('', '#[#]', methods, name)));
   // Native JavaScript methods do not have Dart signatures attached that need
   // to be copied.
   if (methodType != null) {
     if (rti.isGenericFunctionType(methodType)) {
       // Attach the default type argument values to the new function in case
       // they are needed for a dynamic call.
-      var defaultTypeArgs = getMethodDefaultTypeArgs(obj, name);
+      var defaultTypeArgs = rtiFromSignature(
+        obj,
+        JS<Object?>('', '#[#]', getMethodsDefaultTypeArgs(holder), name),
+      );
       JS('', '#._defaultTypeArgs = #', f, defaultTypeArgs);
     }
     JS('', '#[#] = #', f, JS_GET_NAME(JsGetName.SIGNATURE_NAME), methodType);

@@ -1012,22 +1012,30 @@ final bool _hasUserTiming = JS<bool>(
         "  if (obj == null ||\n      JS<bool>('!', '#[#] !== void 0', obj, extensionSymbol('toString'))) {\n    // The bind helper can handle finding the toString method for null or Dart\n    // Objects.\n    return bind(obj, extensionSymbol('toString'), null);\n  }\n",
         "  if (obj == null ||\n      JS<bool>('!', '#[#] !== void 0 && !(# instanceof #)', obj,\n          extensionSymbol('toString'), obj, JS_CLASS_REF(Object))) {\n    // Production: a Dart object binds its JavaScript `toString`.\n    return bind(obj, extensionSymbol('toString'), null);\n  }\n",
     ),
-    // `bind` takes the tear-off's type from the class's signature table. A
-    // tear-off whose type is the same for every method of that name gets it
-    // from the call (`dart.tbind(o, "m", T)`, `emit_js`'s typed bind), and
-    // the name needs no signature entry.
+    // `bind` takes the type of a tear-off from the signature table of `holder`, which is
+    // the class of the object, and for `super.name` the superclass: the class of the
+    // object may have another method of the name.
     (
-        Some("DARTFORGE_JSPROD_TYPED_BIND"),
+        None,
         "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
         "bind(obj, name, method) {\n  if (obj == null) obj = jsNull;",
-        "bind(obj, name, method, [providedType]) {\n  if (obj == null) obj = jsNull;",
+        "bind(obj, name, method, [providedType, holder]) {\n  if (obj == null) obj = jsNull;",
     ),
     (
-        Some("DARTFORGE_JSPROD_TYPED_BIND"),
+        None,
         "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
         "  var methodType = getMethodType(obj, name);\n  // Native JavaScript methods",
-        "  var methodType = providedType ?? getMethodType(obj, name);\n  // Native JavaScript methods",
+        "  if (holder == null) holder = getTypeSignatureContainer(obj);\n  var methods = getMethods(holder);\n  var methodType = providedType ??\n      (methods == null\n          ? null\n          : rtiFromSignature(obj, JS<Object?>('', '#[#]', methods, name)));\n  // Native JavaScript methods",
     ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "      // they are needed for a dynamic call.\n      var defaultTypeArgs = getMethodDefaultTypeArgs(obj, name);\n      JS('', '#._defaultTypeArgs = #', f, defaultTypeArgs);\n    }\n    JS('', '#[#] = #', f, JS_GET_NAME(JsGetName.SIGNATURE_NAME), methodType);",
+        "      // they are needed for a dynamic call.\n      var defaultTypeArgs = rtiFromSignature(\n          obj, JS<Object?>('', '#[#]', getMethodsDefaultTypeArgs(holder), name));\n      JS('', '#._defaultTypeArgs = #', f, defaultTypeArgs);\n    }\n    JS('', '#[#] = #', f, JS_GET_NAME(JsGetName.SIGNATURE_NAME), methodType);",
+    ),
+    // A tear-off whose type is the same for every method of that name gets it from the
+    // call (`dart.tbind(o, "m", T)`, `emit_js`'s typed bind), and the name needs no
+    // signature entry.
     (
         Some("DARTFORGE_JSPROD_TYPED_BIND"),
         "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
@@ -4216,6 +4224,10 @@ const ONLY_3_6: &[(&str, &str)] = &[
     (
         "ddc_runtime/operations.dart",
         "  var methodType = getMethodType(obj, name);\n",
+    ),
+    (
+        "ddc_runtime/operations.dart",
+        "      // they are needed for a dynamic call.\n      var defaultTypeArgs = getMethodDefaultTypeArgs(obj, name);\n",
     ),
     (
         "ddc_runtime/operations.dart",

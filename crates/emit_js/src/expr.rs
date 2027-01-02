@@ -5002,9 +5002,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     if matches!(m.as_ref().map(|m| &m.kind), Some(MemberKind::Method(_))) {
                         return (
                             Js::prim(format!(
-                                "dart.bind(this, {}, {})",
+                                "dart.bind(this, {}, {}, null, {})",
                                 access_key(&access),
-                                self.super_read(&access)
+                                self.super_read(&access),
+                                self.super_read(".constructor")
                             )),
                             ty,
                             vec![],
