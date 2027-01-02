@@ -177,6 +177,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP201 | dart2js | resultado errado sem aviso | `super.x = v` numa mixin não confere o valor contra o campo `covariant` mais estreito que a superclasse tem: um `int?` guarda um texto | continua no 3.14.5 | não buscado |
 | UP186 | dart2js | resultado errado sem aviso e programa válido recusado | o nome de `@JSExport(nome)` ou `@JS(nome)` é ignorado quando a constante depende do ambiente do compilador (`bool.fromEnvironment`) | continua no 3.14.5 | não buscado |
 | UP195 | front end (VM, dart2js, dartdevc) | o compilador termina com estouro de pilha | chamar um valor por uma extensão cujo *getter* `call` dá o próprio tipo da extensão | continua no 3.14.5 | não buscado |
+| UP206 | Compilador comum (CFE) e analyzer | programa válido derruba o compilador | um `switch` de instrução sobre `x` de tipo `T extends (T, bool)`, com o parâmetro de tipo dentro de um registro no próprio limite: estouro de pilha no `dart run`, no `dart compile js`, no dartdevc e no `dart analyze`; o `switch` expressão e o `if case` aceitam; parente da UP204 | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3436,6 +3437,28 @@ void main() {
 - **Actual:** `dart compile js` of 3.6.2 ends with "Internal Error: The compiler crashed when compiling this element" and "The compiler crashed: Stack Overflow", at every level from `-O1` to `-O4`. The 3.14.5 compiles the program, which prints `null`.
 - **Notes:** `CommonMasks._createFromStaticType` and `createFromStaticType` (`inferrer/typemasks/masks.dart`) call each other without an end: the bound of `T` is a record with a field of type `T?`, whose bound is asked again.
 - *Origem:* programa escrito por uma revisão da JS190, 01/01/2027; o dartforge compila e imprime `null`.
+
+### UP206
+
+**Front end and analyzer: a `switch` statement over a type parameter inside a record in its own bound overflows the stack**
+
+```dart
+void h<T extends (T, bool)>(T x) {
+  switch (x) {
+    case _:
+      print(1);
+  }
+}
+
+void main() {
+  print(0);
+}
+```
+
+- **Expected:** the program is valid and prints `0`, as it does without the `switch`, or with a `switch` expression (`switch (x) { _ => 1 }`) or an `if (x case (_, true))` in its place.
+- **Actual:** in 3.6.2 and 3.14.5, `dart run` ends with "Crash when compiling ... Stack Overflow", `dart compile js` with "Internal Error: The compiler crashed when compiling this element", and dartdevc with "Unhandled exception: Crash when compiling". `dart analyze` also ends with a stack overflow.
+- **Notes:** only a `switch` statement asks whether the type is always exhaustive. The front end's `ExhaustiveDartTypeVisitor.visitTypeParameterType` and `visitRecordType` (`front_end/lib/src/kernel/exhaustiveness.dart`), and the analyzer's `TypeSystemImpl.isAlwaysExhaustive` (`analyzer/lib/src/dart/element/type_system.dart`), go from `T` to its bound and from the record to its field `T` with no end. It is related to UP204, the same bound in dart2js's type masks.
+- *Origem:* achado ao revisar a FE111 (limites de profundidade), 01/01/2027; o dartforge aceita o programa em `analyze` e imprime `0` em JS (produção e desenvolvimento) e no nativo.
 
 ## Como repetir
 
