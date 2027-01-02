@@ -536,6 +536,95 @@ fn units_of_deferred_accesses() {
     assert!(wrong.is_empty(), "failures:\n{}", wrong.join("\n"));
 }
 
+/// The default values that the `noSuchMethod` forwarders of a class pass on are
+/// live, and a function among them may be called with any argument.
+#[test]
+#[ignore = "compiles against the SDK (bodies inferred); run with --ignored"]
+fn default_values_of_forwarders() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/forwarders.dart");
+    let (r, _) = dartforge_emit_js::compile_with_options(
+        &file,
+        None,
+        None,
+        &Default::default(),
+        None,
+        dartforge_emit_js::SdkBodies::Inferred {
+            legacy_browsers: false,
+        },
+        |a| {
+            let e = WorldInput {
+                program: a.program,
+                interner: a.interner,
+                table: a.table,
+                outline: a.outline,
+                bodies: a.bodies,
+            };
+            let main = a.interner.lookup("main").unwrap();
+            let declared = &a.program.library(a.program.entry.unwrap()).declared;
+            let Some(Element::Function(f)) = declared.get(&main).and_then(|b| b.getter) else {
+                panic!("main")
+            };
+            let mut errors: Vec<String> = Vec::new();
+            for include_sdk in [false, true] {
+                let options = dartforge_world::Options {
+                    include_sdk,
+                    ..Default::default()
+                };
+                let mut roots = Roots::default();
+                roots.functions.push(f);
+                let mut computation = dartforge_world::Computation::new(e, options);
+                computation.seed(&roots);
+                let m = computation.world();
+                let c = Case {
+                    p: a.program,
+                    i: a.interner,
+                    m: &m,
+                };
+                for (name, live) in [
+                    ("passed", true),
+                    ("passedByTheMixin", true),
+                    ("passedByTheEnum", true),
+                    ("passedByTheSuperclass", true),
+                    ("passedByTheMostSpecific", true),
+                    ("passedOver", false),
+                    ("neverPassed", false),
+                    ("neverCalled", false),
+                    ("Api.call1", false),
+                ] {
+                    if c.live(name) != live {
+                        errors.push(format!("{name}: live is not {live} (SDK: {include_sdk})"));
+                    }
+                }
+                if c.level("Value") != ClassLevel::Instantiated {
+                    errors.push(format!("Value is made (SDK: {include_sdk})"));
+                }
+                // The parameters are followed only with the SDK in the world.
+                for (name, always) in [("x", false), ("y", include_sdk)] {
+                    let name = a.interner.lookup(name).unwrap();
+                    let in_program = |u| !a.program.unit(u).uri.starts_with("dart:");
+                    let found =
+                        (m.null_params().iter()).any(|k| k.name == name && in_program(k.unit));
+                    if found != always {
+                        errors.push(format!(
+                            "`{}`: always null is not {always} (SDK: {include_sdk})",
+                            a.interner.resolve(name)
+                        ));
+                    }
+                }
+                let missing = check_consistency(e, &roots, &m);
+                if !missing.is_empty() {
+                    errors.push(format!(
+                        "not a fixed point: {missing:?} (SDK: {include_sdk})"
+                    ));
+                }
+            }
+            Ok(errors)
+        },
+    )
+    .expect("compilation");
+    assert!(r.is_empty(), "failures:\n{}", r.join("\n"));
+}
+
 /// `library|Class` → the supertypes the runtime's rules give it, in the same
 /// form. The DDC writes them into `dart_sdk.js` as
 /// `addRules(dart.typeUniverse, JSON.parse('{"core|int":{"core|num":[],…},…}'))`,

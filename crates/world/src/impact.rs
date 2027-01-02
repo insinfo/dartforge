@@ -426,6 +426,42 @@ fn native_member_creates(m: &mut Engine<'_>, f: Option<FunctionElementId>, v: Op
     }
 }
 
+/// Whether a parameter of `f` has a written default value that the world follows.
+pub(crate) fn has_default_values(m: &Engine<'_>, f: FunctionElementId) -> bool {
+    let p = m.e.program;
+    if !m.include_sdk && p.library(p.function(f).library).is_sdk {
+        return false;
+    }
+    let FunctionRef::Function { unit, function } = m.function_node(f) else {
+        return false;
+    };
+    let parameters = &p.unit(unit).ast.function(function).parameters;
+    (parameters.as_deref().unwrap_or_default().iter()).any(|q| q.default_value.is_some())
+}
+
+/// The default values of the declaration `f`, which a `noSuchMethod` forwarder
+/// passes on ([`Engine::forwards`]). Nothing else of `f` runs: it stays dead.
+pub(crate) fn of_forward(m: &mut Engine<'_>, f: FunctionElementId) {
+    let p = m.e.program;
+    let func = p.function(f);
+    let FunctionRef::Function { unit, function } = m.function_node(f) else {
+        return;
+    };
+    let ctx = Context {
+        unit,
+        library: func.library,
+        class: func.class,
+        extension: None,
+        no_this: true,
+    };
+    let parameters = &p.unit(unit).ast.function(function).parameters;
+    for q in parameters.as_deref().unwrap_or_default() {
+        if let Some(value) = q.default_value {
+            expr(m, &ctx, value);
+        }
+    }
+}
+
 /// Initializers of the instance fields (and the constants of an enum) of a
 /// class that has just been instantiated — `fieldInit`,
 /// `kernel_impact.dart:969`.

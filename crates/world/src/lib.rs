@@ -509,6 +509,9 @@ enum Item {
     Variable(VariableId),
     /// Initializers of the instance fields of an instantiated class.
     Fields(ClassId),
+    /// The default values of the declaration that a `noSuchMethod` forwarder of
+    /// the class is made from ([`Engine::forwards`]).
+    Forward(ClassId, FunctionElementId),
 }
 
 /// Options of the computation.
@@ -1496,6 +1499,7 @@ pub fn check_consistency(e: WorldInput<'_>, r: &Roots, world: &World) -> Vec<Inc
     for (i, n) in world.classes.iter().enumerate() {
         if *n == ClassLevel::Instantiated {
             m.process_chain_members(ClassId(i as u32), true);
+            m.add_forwards(ClassId(i as u32));
         }
     }
     m.init_extensions();
@@ -1518,6 +1522,9 @@ pub fn check_consistency(e: WorldInput<'_>, r: &Roots, world: &World) -> Vec<Inc
     }
     let base = m.queue.len();
     m.run_items(base);
+    while m.wake_forwards() {
+        m.run_items(base);
+    }
     let mut out = Vec::new();
     for (i, v) in m.fn_live.iter().enumerate() {
         if *v && !world.functions[i] {
@@ -1643,6 +1650,14 @@ pub(crate) struct Engine<'a> {
     /// same types — so a use without one (`dynamic`, a gap) does not wake it.
     open_extension_targets: HashSet<ClassId>,
     all_members: HashSet<ClassId>,
+    /// The declarations that the `noSuchMethod` forwarders of the program are made
+    /// from, by class (`OutlineTypes::forwarders`).
+    forwarders: Vec<(ClassId, FunctionElementId)>,
+    /// Those of an instantiated class with a default value, until their name is
+    /// used. The method that the emitters write passes the default values of that
+    /// declaration, which need not be of the class or of a superclass, so nothing
+    /// else makes them live.
+    forwards: Vec<(ClassId, FunctionElementId)>,
     queue: VecDeque<Item>,
     /// Types (from the `TypeTable`) already scanned for classes.
     seen_types: HashSet<dartforge_types::table::TypeId>,
@@ -1995,6 +2010,13 @@ impl<'a> Engine<'a> {
                 })
                 .collect(),
             all_members: HashSet::default(),
+            forwarders: {
+                let all = e.outline.forwarders.iter();
+                let mut all: Vec<_> = all.map(|(&(c, _), made)| (c, made.function)).collect();
+                all.sort_unstable();
+                all
+            },
+            forwards: Vec::new(),
             queue: VecDeque::new(),
             seen_types: HashSet::default(),
             universal_names: universal,
@@ -3112,6 +3134,39 @@ impl<'a> Engine<'a> {
         self.register_instantiated(k);
         self.queue.push_back(Item::Fields(k));
         self.process_members(k, false);
+        self.add_forwards(k);
+    }
+
+    /// Fills [`Engine::forwards`] for the instantiated class `k`.
+    fn add_forwards(&mut self, k: ClassId) {
+        let first = self.forwarders.partition_point(|&(c, _)| c < k);
+        let found: Vec<(ClassId, FunctionElementId)> = (self.forwarders[first..].iter())
+            .take_while(|&&(c, _)| c == k)
+            .filter(|&&(_, f)| impact::has_default_values(self, f))
+            .copied()
+            .collect();
+        self.forwards.extend(found);
+    }
+
+    /// Queues the [`Engine::forwards`] whose name is used by now, with any
+    /// receiver, as the emitters do. Whether there is something to run.
+    fn wake_forwards(&mut self) -> bool {
+        let p = self.e.program;
+        for (k, f) in std::mem::take(&mut self.forwards) {
+            let name = self.name(p.function(f).name);
+            if name == "call"
+                || self.all_members.contains(&k)
+                || self.sel.contains(name)
+                || self.sel_cone.contains_key(name)
+                || self.template_sel.contains(name)
+                || self.template_calls.contains(name)
+            {
+                self.queue.push_back(Item::Forward(k, f));
+            } else {
+                self.forwards.push((k, f));
+            }
+        }
+        !self.queue.is_empty()
     }
 
     /// Stores the words (identifiers) of a `JS()` *template*.
@@ -3366,7 +3421,7 @@ impl<'a> Engine<'a> {
     fn run(&mut self) {
         loop {
             self.run_items(usize::MAX);
-            if !self.poison_uncalled() {
+            if !self.wake_forwards() && !self.poison_uncalled() {
                 break;
             }
         }
@@ -3378,12 +3433,13 @@ impl<'a> Engine<'a> {
             self.cause = match it {
                 Item::Function(f) => Cause::Function(f),
                 Item::Variable(v) => Cause::Variable(v),
-                Item::Fields(c) => Cause::Class(c),
+                Item::Fields(c) | Item::Forward(c, _) => Cause::Class(c),
             };
             match it {
                 Item::Function(f) => impact::of_function(self, f),
                 Item::Variable(v) => impact::of_variable(self, v),
                 Item::Fields(c) => impact::of_fields(self, c),
+                Item::Forward(_, f) => impact::of_forward(self, f),
             }
         }
     }
