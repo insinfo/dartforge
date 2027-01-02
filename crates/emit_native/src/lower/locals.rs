@@ -189,6 +189,12 @@ pub struct Local {
     /// Offset of the name in the declaration (the key of `capture.rs`); `None` for
     /// those bound by value.
     pub offset: Option<usize>,
+    /// Where its declaration starts, also for what a closure captured, which has no
+    /// `offset`: a closure holds its captures in this order. The last place for a local
+    /// of the compiler.
+    pub declared: usize,
+    /// The level of its scope ([`FnBuilder::level`]).
+    pub level: u32,
     /// A mark separate from the value, since zero/null are legitimate assignments.
     pub late: Option<LateLocal>,
 }
@@ -261,6 +267,9 @@ pub struct LateInitializer {
     /// How many entries of `local_params` are visible at the declaration: those
     /// after them belong to functions inside its scope.
     pub type_params: usize,
+    /// One level further in than the declaration, wherever the first read is
+    /// ([`FnBuilder::level`]).
+    pub level: u32,
 }
 
 /// Adds to `captures` the locals that the initializers of the `late` ones read:
@@ -400,6 +409,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 finalizable: None,
                 scope: 0,
                 offset: None,
+                declared: usize::MAX,
+                level: self.level,
                 late: None,
             },
         );
@@ -473,6 +484,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     finalizable,
                     scope: 0,
                     offset: Some(offset),
+                    declared: offset,
+                    level: self.level,
                     late: None,
                 },
             );
@@ -501,6 +514,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 finalizable,
                 scope: 0,
                 offset: Some(offset),
+                declared: offset,
+                level: self.level,
                 late: None,
             },
         );
@@ -568,6 +583,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             writes: Rc::new(writes),
             consts: self.local_consts.clone(),
             type_params: self.local_params.len(),
+            level: self.level + 1,
         }
     }
 
@@ -600,6 +616,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     ) -> Operand {
         let scopes = std::mem::take(&mut self.scopes);
         let consts = std::mem::replace(&mut self.local_consts, init.consts.clone());
+        let level = std::mem::replace(&mut self.level, init.level);
         self.open_scope();
         let scope = self.scopes.last_mut().expect("scope of the initializer");
         // A `throw` in the initializer also leaves the scopes it cannot name.
@@ -626,6 +643,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.scopes = scopes;
         self.local_consts = consts;
         self.local_params = params;
+        self.level = level;
         value
     }
 
@@ -780,6 +798,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             finalizable: origin.finalizable,
             scope: 0,
             offset: None,
+            declared: origin.declared,
+            level: origin.level,
             late,
         }
     }
@@ -803,6 +823,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 finalizable: None,
                 scope: 0,
                 offset: None,
+                declared: usize::MAX,
+                level: self.level,
                 late: None,
             },
         );
@@ -1122,6 +1144,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             finalizable,
             scope: scope.id,
             offset: None,
+            declared: usize::MAX,
+            level: self.level,
             late: None,
         });
     }

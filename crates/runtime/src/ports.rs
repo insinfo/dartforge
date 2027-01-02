@@ -227,16 +227,119 @@ fn shared_in_the_vm(heap: &Heap, h: i64) -> bool {
         || heap.closure(h).is_some_and(|c| c.context.0 == 0)
 }
 
+/// Whether no message carries object `h`.
+fn is_unsendable(heap: &Heap, h: i64) -> bool {
+    let header = heap.header(h);
+    header.flags & crate::layout::flags::FORMAT == crate::layout::flags::INSTANCE
+        && NOT_SENDABLE.with(|n| {
+            n.borrow()
+                .get(&i64::from(header.class_id))
+                .is_some_and(|u| {
+                    let first = || heap.object(h).and_then(|o| o.first()).map_or(0, |f| f.0);
+                    !u.while_active || first() != 0
+                })
+        })
+}
+
+/// The refusal of a message for object `h` ([`is_unsendable`]).
+fn refusal(h: i64) -> IllegalMessage {
+    let class = HEAP.with(|heap| i64::from(heap.borrow().class(h)));
+    NOT_SENDABLE.with(|n| {
+        let n = n.borrow();
+        let u = &n[&class];
+        IllegalMessage {
+            text: u.text.clone(),
+            at_exit: Some((h, u.at_exit.clone())),
+        }
+    })
+}
+
+/// When the walk over a message takes what a closure holds. A program sees the level of an
+/// object ([`copy_to_graph`]), and expects the variables of a closure two levels below it
+/// and the receiver of a tear-off right below, whatever the closure holds them in.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    /// At its turn, as what any other object holds.
+    AtItsTurn,
+    /// With the closure: the context of the tear-off of a method, and that of an
+    /// instantiation with the closure that it instantiates.
+    Now,
+    /// One turn later: the variable itself, without a context.
+    Later,
+}
+
+fn held_by_closure(heap: &Heap, h: i64) -> Held {
+    use crate::layout::cid;
+    let Some(c) = heap.closure(h) else {
+        return Held::AtItsTurn;
+    };
+    let (x, is_ref) = c.context;
+    if !is_ref || !crate::layout::is_object(x) || heap.is_static(x) {
+        return Held::AtItsTurn;
+    }
+    match heap.class(x) {
+        cid::CONTEXT if is_method_tearoff(c.code) || instantiation_parts(heap, &c).is_some() => {
+            Held::Now
+        }
+        // The cell of the only variable is in the place of the context.
+        cid::CONTEXT | cid::CELL => Held::AtItsTurn,
+        _ => Held::Later,
+    }
+}
+
+/// What the walk finds when a context that a program expects would have its turn.
+enum Later {
+    /// What a closure holds without a context ([`Held::Later`]): the node of the closure and
+    /// the value.
+    Value(usize, i64),
+    /// The variables of the next scope out of a closure: the node of its context, the context
+    /// and the position of the first one.
+    Scope(usize, i64, usize),
+}
+
+/// The scopes of the variables in `h`, an object of any class ([`crate::layout::scopes_word`]);
+/// 0 when they are of one.
+fn scopes_of(heap: &Heap, h: i64) -> u32 {
+    if heap.class(h) != crate::layout::cid::CONTEXT {
+        return 0;
+    }
+    let object = heap.object(h).expect("live context");
+    match object.get(object.len().wrapping_sub(1)) {
+        Some((word, false)) => crate::layout::scopes_in(word),
+        _ => 0,
+    }
+}
+
 /// What the walk over a message reached.
 struct Reached {
     carry: Carry,
     /// The node of each object.
     map: crate::hash::HashMap<i64, usize>,
-    /// The objects found, in the order of their nodes.
+    /// The objects found, in the order of their nodes; 0 for one that was filled when it was
+    /// found ([`Reached::now`]).
     found: Vec<i64>,
+    /// What closures hold that is found later, each with the index in `found` that it comes
+    /// before.
+    later: std::collections::VecDeque<(usize, Later)>,
+    /// The last object found that no message carries.
+    refused: Option<i64>,
     nodes: Vec<(GNode, i64)>,
     /// What [`Carry::Move`] reached and goes without a node: the constants and the functions.
     shared: crate::hash::HashMap<i64, GValue>,
+    /// As in [`Graph`].
+    types: Option<MessageTypes>,
+    lates: Vec<(usize, i64)>,
+    instantiations: Vec<(usize, (i64, i64))>,
+    weak: Vec<WeakEdge>,
+    /// The classes of the copied objects, in every format: an isolate that never made a
+    /// `ByteData` view has no methods for one either.
+    classes: std::collections::BTreeSet<i64>,
+    /// The `TransferableTypedData` that the message empties.
+    transferred: Vec<i64>,
+    /// The `WeakReference`s of a copy: the node and the target.
+    references: Vec<(usize, i64)>,
+    /// The entries whose key nothing reached yet: the node, the key and the value.
+    waiting: Vec<(usize, i64, i64)>,
 }
 
 impl Reached {
@@ -282,6 +385,12 @@ impl Reached {
         if let Some(&i) = self.map.get(&h) {
             return GValue::No(i);
         }
+        // A copy refuses an object where it finds it, and `Isolate.exit`, which only checks
+        // the message, at its turn.
+        if self.carry != Carry::Move && is_unsendable(heap, h) {
+            self.refused = Some(h);
+            return GValue::Word(0);
+        }
         let i = self.nodes.len();
         self.map.insert(h, i);
         // Reserves the node; the content is filled when the turn of `h` comes.
@@ -296,6 +405,192 @@ impl Reached {
             self.shared.insert(h, value);
         }
         value
+    }
+
+    /// [`Reached::value`] of an object that adds no level: what it holds is found now,
+    /// and not at its turn. `instantiation`: `h` is the context of one.
+    fn now(&mut self, heap: &Heap, h: i64, instantiation: bool) -> GValue {
+        let i = self.found.len();
+        let value = self.value(heap, h);
+        if self.found.len() > i {
+            self.found[i] = 0;
+            self.fill(heap, i, h, instantiation);
+        }
+        value
+    }
+
+    /// Fills node `i`, of object `h`, and finds what the object holds.
+    fn fill(&mut self, heap: &Heap, i: usize, h: i64, instantiation: bool) {
+        use crate::layout::cid;
+        let class = heap.class(h);
+        if matches!(self.carry, Carry::Copy | Carry::Move) {
+            self.classes.insert(i64::from(class));
+        }
+        let held = if class == cid::CLOSURE {
+            held_by_closure(heap, h)
+        } else {
+            Held::AtItsTurn
+        };
+        let scopes = scopes_of(heap, h) != 0;
+        let mut no = block_node(heap, h, &mut |x| match held {
+            Held::Now => {
+                let parts = heap.closure(h).and_then(|c| instantiation_parts(heap, &c));
+                self.now(heap, x, parts.is_some())
+            }
+            Held::Later => {
+                self.later.push_back((self.found.len(), Later::Value(i, x)));
+                GValue::Word(0)
+            }
+            // `scope`, below.
+            Held::AtItsTurn if scopes => GValue::Word(0),
+            Held::AtItsTurn if class == cid::CONTEXT => self.captured(heap, x, instantiation),
+            Held::AtItsTurn => self.value(heap, x),
+        });
+        // The mark of an initializer that is running (an index below -1) stays: it
+        // does not run in the copy.
+        if let GNode::Instance { cid, fields } = &no {
+            let written = heap
+                .late_indices(*cid, fields.len())
+                .filter(|&k| heap.late_initialized((h, k)));
+            self.lates.extend(written.map(|k| (i, k)));
+        }
+        if let Some(key) = canonical_tearoff(heap, h) {
+            self.instantiations.push((i, key));
+        }
+        let mut meta = i64::from(heap.header(h).metadata);
+        if let Some(t) = &mut self.types {
+            // The metadata is `1 + type` (0 = no type, `types.rs`).
+            if meta != 0 {
+                meta = 1 + t.export(meta - 1);
+            }
+            // A `Type` object carries the type through the message table.
+            if let GNode::Instance { cid, fields } = &mut no
+                && i64::from(*cid) == TYPE_CLASS
+                && let Some((GValue::Word(id), _)) = fields.first().copied()
+            {
+                fields[0] = (GValue::Word(t.export(id)), false);
+            }
+        }
+        self.nodes[i] = (no, meta);
+        if scopes {
+            self.scope(heap, i, h, 0);
+        }
+        self.fill_weak(heap, i, h);
+    }
+
+    /// [`Reached::value`] of what a context holds: a cell adds no level, nor does the closure
+    /// in the context of an instantiation.
+    fn captured(&mut self, heap: &Heap, x: i64, instantiation: bool) -> GValue {
+        use crate::layout::cid;
+        let inner = crate::layout::is_object(x)
+            && !heap.is_static(x)
+            && (heap.class(x) == cid::CELL || instantiation && heap.class(x) == cid::CLOSURE);
+        if inner {
+            self.now(heap, x, false)
+        } else {
+            self.value(heap, x)
+        }
+    }
+
+    /// Finds the variables of one scope that the context `h`, of node `i`, holds: from the
+    /// position `from` on. Those of the next scope out come one turn later.
+    fn scope(&mut self, heap: &Heap, i: usize, h: i64, from: usize) {
+        let object = heap.object(h).expect("live context");
+        let scopes = scopes_of(heap, h);
+        let next = (from + 1..object.len().min(32)).find(|&k| (scopes >> k) & 1 == 1);
+        if let Some(next) = next {
+            self.later
+                .push_back((self.found.len(), Later::Scope(i, h, next)));
+        }
+        for k in from..next.unwrap_or(object.len()) {
+            let (x, is_ref) = object.field(k);
+            if is_ref {
+                let value = self.captured(heap, x, false);
+                if let GNode::Instance { fields, .. } = &mut self.nodes[i].0 {
+                    fields[k].0 = value;
+                }
+            }
+        }
+    }
+
+    /// What `h`, the object of node `i`, holds weakly.
+    fn fill_weak(&mut self, heap: &Heap, i: usize, h: i64) {
+        if self.carry == Carry::Move {
+            if let Some(&target) = heap.weak_refs.get(&h).filter(|&&target| target != 0) {
+                let target = self.value(heap, target);
+                self.weak.push(WeakEdge::Target(i, target));
+            }
+            if let Some(&(key, value)) = heap.ephemerons.get(&h).filter(|(key, _)| *key != 0) {
+                let key = self.value(heap, key);
+                let value = self.value(heap, value);
+                self.weak.push(WeakEdge::Entry(i, key, value));
+            }
+            return;
+        }
+        if let Some(&target) = heap.weak_refs.get(&h) {
+            self.references.push((i, target));
+        }
+        if let Some(&(key, value)) = heap.ephemerons.get(&h)
+            && crate::layout::is_object(key)
+            && !shared_in_the_vm(heap, key)
+        {
+            self.waiting.push((i, key, value));
+        }
+    }
+
+    /// Takes the turns of all that was found, from index `i` of `found`.
+    fn walk(&mut self, heap: &Heap, mut i: usize) -> Result<(), IllegalMessage> {
+        loop {
+            if self.later.front().is_some_and(|(before, _)| *before == i) {
+                match self.later.pop_front().expect("the front").1 {
+                    Later::Value(closure, x) => {
+                        let value = self.value(heap, x);
+                        if let GNode::Instance { fields, .. } = &mut self.nodes[closure].0 {
+                            fields[1].0 = value;
+                        }
+                    }
+                    Later::Scope(context, h, from) => self.scope(heap, context, h, from),
+                }
+            } else {
+                let Some(&h) = self.found.get(i) else {
+                    return Ok(());
+                };
+                if h != 0 {
+                    self.check(heap, h)?;
+                    self.fill(heap, i, h, false);
+                }
+                i += 1;
+            }
+            // All that the object holds was found: the last refusal counts.
+            if let Some(h) = self.refused {
+                return Err(refusal(h));
+            }
+        }
+    }
+
+    /// What is only refused at the turn of the object.
+    fn check(&mut self, heap: &Heap, h: i64) -> Result<(), IllegalMessage> {
+        if self.carry == Carry::Move {
+            return if is_unsendable(heap, h) {
+                Err(refusal(h))
+            } else {
+                Ok(())
+            };
+        }
+        let header = heap.header(h);
+        if header.flags & crate::layout::flags::FORMAT == crate::layout::flags::INSTANCE
+            && transferable_classes().contains(&i64::from(header.class_id))
+        {
+            let first = heap.object(h).and_then(|o| o.first()).map_or(0, |f| f.0);
+            if first == 0 {
+                return Err(IllegalMessage {
+                    text: "(TransferableTypedData has been transferred already)\n".to_string(),
+                    at_exit: None,
+                });
+            }
+            self.transferred.push(h);
+        }
+        Ok(())
     }
 }
 
@@ -438,14 +733,8 @@ fn fixed_list_node(heap: &Heap, h: i64, class: i32, v: &mut dyn FnMut(i64) -> GV
 }
 
 /// The node of block `h` (already checked: neither immediate, nor static, nor a program
-/// attachment). `v` translates each reference found. `transferred` receives the objects that a
-/// message empties; without it, none.
-fn block_node(
-    heap: &Heap,
-    h: i64,
-    v: &mut dyn FnMut(i64) -> GValue,
-    transferred: Option<&mut Vec<i64>>,
-) -> Result<GNode, IllegalMessage> {
+/// attachment). `v` translates each reference found.
+fn block_node(heap: &Heap, h: i64, v: &mut dyn FnMut(i64) -> GValue) -> GNode {
     use crate::layout::{cid, flags};
     let c = *heap.header(h);
     let class = c.class_id;
@@ -454,41 +743,15 @@ fn block_node(
         if cid::is_typed(class) {
             // View (`INSTANCE`, cids 36–65): the base and the offset.
             let t = heap.typed(h).expect("live view");
-            return Ok(GNode::View {
+            return GNode::View {
                 cid: class,
                 base: v(t.base.unwrap_or(0)),
                 offset: t.offset,
                 len: t.len,
-            });
+            };
         }
         let object = heap.object(h).expect("live object");
-        let class_id = object.class_id;
-        let fields = object.to_vec();
-        let refusal = NOT_SENDABLE.with(|n| {
-            let n = n.borrow();
-            let u = n.get(&class_id)?;
-            let active = !u.while_active || fields.first().is_some_and(|f| f.0 != 0);
-            active.then(|| IllegalMessage {
-                text: u.text.clone(),
-                at_exit: Some((h, u.at_exit.clone())),
-            })
-        });
-        if let Some(refusal) = refusal {
-            return Err(refusal);
-        }
-        if let Some(transferred) = transferred
-            && transferable_classes().contains(&class_id)
-        {
-            if fields.first().is_none_or(|f| f.0 == 0) {
-                return Err(IllegalMessage {
-                    text: "(TransferableTypedData has been transferred already)\n".to_string(),
-                    at_exit: None,
-                });
-            }
-            transferred.push(h);
-        }
-        let fields = fields
-            .iter()
+        let fields = (object.to_vec().iter())
             .map(|&(bits, is_ref_kind)| {
                 (
                     if is_ref_kind {
@@ -500,65 +763,65 @@ fn block_node(
                 )
             })
             .collect();
-        return Ok(GNode::Instance { cid: class, fields });
+        return GNode::Instance { cid: class, fields };
     }
     if shape == flags::REFS {
         if cid::is_fixed_list(class) {
-            return Ok(fixed_list_node(heap, h, class, v));
+            return fixed_list_node(heap, h, class, v);
         }
         if class == cid::RECORD {
             let fields = heap.record(h).expect("live record");
-            return Ok(GNode::Refs {
+            return GNode::Refs {
                 cid: class,
                 word0: fields.len() as i64,
                 refs: fields.iter().map(|&x| v(x)).collect(),
-            });
+            };
         }
         // Another `REFS`: word 0 is the number of references.
         let p = heap.words(h);
         let n = usize::try_from(p[0])
             .unwrap_or(0)
             .min(p.len().saturating_sub(1));
-        return Ok(GNode::Refs {
+        return GNode::Refs {
             cid: class,
             word0: p[0],
             refs: p[1..=n].iter().map(|&x| v(x)).collect(),
-        });
+        };
     }
     // `RAW`.
     if c.flags & flags::ATTACHMENT != 0 {
         if class == cid::REGEXP_PROGRAM {
             let (source, options, recompile) = re_program_pattern(heap, h);
-            return Ok(GNode::ReProgram {
+            return GNode::ReProgram {
                 source,
                 options,
                 recompile,
-            });
+            };
         }
-        return Ok(GNode::Accumulator(accumulator_units(heap, h)));
+        return GNode::Accumulator(accumulator_units(heap, h));
     }
     if cid::is_string(class) {
         let text = heap.text(h).expect("string viva").to_string_fn();
-        return Ok(if heap.is_permanent(h) {
+        return if heap.is_permanent(h) {
             GNode::Literal(text)
         } else {
             GNode::Text(text)
-        });
+        };
     }
     if cid::is_typed(class) {
         let t = heap.typed(h).expect("live typed list");
         let bytes = heap.typed_bytes(h).map(<[u8]>::to_vec).unwrap_or_default();
-        return Ok(GNode::Typed { ty: t.ty, bytes });
+        return GNode::Typed { ty: t.ty, bytes };
     }
     if cid::is_fixed_list(class) {
         // Compact: `list_elements` tells the shape.
-        return Ok(fixed_list_node(heap, h, class, v));
+        return fixed_list_node(heap, h, class, v);
     }
-    Ok(GNode::RawHandle {
+    GNode::RawHandle {
         cid: class,
         flags: c.flags,
         words: heap.words(h).into(),
-    })
+    }
 }
 
 /// Whether a type of `class` leaves the isolate group.
@@ -640,117 +903,63 @@ fn refused_outside_the_group(root: i64) -> bool {
 ///
 /// The objects go level by level, as in the VM (`object_graph_copy.cc`): a program sees
 /// the order in the object that a refusal names and in the `hashCode` calls of
-/// [`redo_copied_indices`], which follows the nodes.
+/// [`redo_copied_indices`], which follows the nodes. What a closure holds has a level of its own
+/// ([`Held`]).
 fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
     let mut reached = Reached {
         carry,
         map: crate::hash::HashMap::default(),
         found: Vec::new(),
+        later: std::collections::VecDeque::new(),
+        refused: None,
         nodes: Vec::new(),
         shared: crate::hash::HashMap::default(),
+        types: (carry != Carry::Share).then(MessageTypes::default),
+        lates: Vec::new(),
+        instantiations: Vec::new(),
+        weak: Vec::new(),
+        classes: std::collections::BTreeSet::new(),
+        transferred: Vec::new(),
+        references: Vec::new(),
+        waiting: Vec::new(),
     };
     let moved = carry == Carry::Move;
     if moved {
         // A weak object must not bring back what already died.
         HEAP.with(|heap| heap.borrow_mut().arc_settle());
     }
-    let mut types = (carry != Carry::Share).then(MessageTypes::default);
-    let mut transferred: Vec<i64> = Vec::new();
-    let mut lates: Vec<(usize, i64)> = Vec::new();
-    // The classes of the copied objects, in every format: an isolate that never made a
-    // `ByteData` view has no methods for one either.
-    let mut classes = std::collections::BTreeSet::new();
-    let mut instantiations = Vec::new();
-    let (mut weak, mut references) = (Vec::new(), Vec::new());
-    // The entries whose key nothing reached yet: the node, the key and the value.
-    let mut waiting: Vec<(usize, i64, i64)> = Vec::new();
     let r = HEAP.with(|heap| reached.value(&heap.borrow(), root));
+    if let Some(h) = reached.refused {
+        return Err(refusal(h));
+    }
     let mut i = 0;
     loop {
-        while let Some(&h) = reached.found.get(i) {
-            let r = HEAP.with(|heap| -> Result<(GNode, i64), IllegalMessage> {
-                let heap = heap.borrow();
-                let meta = i64::from(heap.header(h).metadata);
-                if matches!(carry, Carry::Copy | Carry::Move) {
-                    classes.insert(i64::from(heap.header(h).class_id));
-                }
-                let no = block_node(
-                    &heap,
-                    h,
-                    &mut |x| reached.value(&heap, x),
-                    (!moved).then_some(&mut transferred),
-                )?;
-                // The mark of an initializer that is running (an index below -1) stays: it
-                // does not run in the copy.
-                if let GNode::Instance { cid, fields } = &no {
-                    let written = heap
-                        .late_indices(*cid, fields.len())
-                        .filter(|&k| heap.late_initialized((h, k)));
-                    lates.extend(written.map(|k| (i, k)));
-                }
-                if let Some(key) = canonical_tearoff(&heap, h) {
-                    instantiations.push((i, key));
-                }
-                if moved {
-                    if let Some(&target) = heap.weak_refs.get(&h).filter(|&&target| target != 0) {
-                        weak.push(WeakEdge::Target(i, reached.value(&heap, target)));
-                    }
-                    if let Some(&(key, value)) =
-                        heap.ephemerons.get(&h).filter(|(key, _)| *key != 0)
-                    {
-                        let key = reached.value(&heap, key);
-                        weak.push(WeakEdge::Entry(i, key, reached.value(&heap, value)));
-                    }
-                    return Ok((no, meta));
-                }
-                if let Some(&target) = heap.weak_refs.get(&h) {
-                    references.push((i, target));
-                }
-                if let Some(&(key, value)) = heap.ephemerons.get(&h)
-                    && crate::layout::is_object(key)
-                    && !shared_in_the_vm(&heap, key)
-                {
-                    waiting.push((i, key, value));
-                }
-                Ok((no, meta))
-            });
-            let (mut no, meta) = r?;
-            let meta = match types.as_mut() {
-                // The metadata is `1 + type` (0 = no type, `types.rs`).
-                Some(t) if meta != 0 => 1 + t.export(meta - 1),
-                _ => meta,
-            };
-            // A `Type` object carries the type through the message table.
-            if let (Some(t), GNode::Instance { cid, fields }) = (types.as_mut(), &mut no)
-                && i64::from(*cid) == TYPE_CLASS
-                && let Some((GValue::Word(id), _)) = fields.first().copied()
-            {
-                fields[0] = (GValue::Word(t.export(id)), false);
-            }
-            reached.nodes[i] = (no, meta);
-            i += 1;
-        }
+        HEAP.with(|heap| reached.walk(&heap.borrow(), i))?;
+        i = reached.found.len();
         // Nothing else waits: each entry whose key was found goes, in the order of the VM, and
         // its value can reach other keys.
         HEAP.with(|heap| {
             let heap = heap.borrow();
             let mut at = 0;
-            while let Some(&(holder, key, value)) = waiting.get(at) {
+            while let Some(&(holder, key, value)) = reached.waiting.get(at) {
                 let Some(&k) = reached.map.get(&key) else {
                     at += 1;
                     continue;
                 };
-                weak.push(WeakEdge::Entry(
-                    holder,
-                    GValue::No(k),
-                    reached.value(&heap, value),
-                ));
-                waiting.swap_remove(at);
+                let value = reached.value(&heap, value);
+                reached
+                    .weak
+                    .push(WeakEdge::Entry(holder, GValue::No(k), value));
+                reached.waiting.swap_remove(at);
             }
         });
         if i == reached.found.len() {
             break;
         }
+    }
+    // The value of an entry, when nothing came after it.
+    if let Some(h) = reached.refused {
+        return Err(refusal(h));
     }
     let hashes: Vec<(GValue, u32)> = HEAP.with(|heap| {
         let heap = heap.borrow();
@@ -767,20 +976,20 @@ fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
             shared_in_the_vm(&heap, h).then_some((GValue::No(i), hash))
         });
         let hashes = shared.collect();
-        for (i, target) in references {
+        for &(i, target) in &reached.references {
             if let Some(&t) = reached.map.get(&target)
                 && !shared_in_the_vm(&heap, target)
             {
-                weak.push(WeakEdge::Target(i, GValue::No(t)));
+                reached.weak.push(WeakEdge::Target(i, GValue::No(t)));
             }
         }
         hashes
     });
     // Sent `TransferableTypedData` become empty at the source.
-    if !transferred.is_empty() {
+    if !reached.transferred.is_empty() {
         HEAP.with(|heap| {
             let mut heap = heap.borrow_mut();
-            for h in transferred {
+            for h in std::mem::take(&mut reached.transferred) {
                 if heap.object(h).is_some_and(|o| !o.is_empty()) {
                     heap.set_field(h, 0, 0, true);
                 }
@@ -789,18 +998,17 @@ fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
     }
     let tables = METHODS.with(|m| {
         let m = m.borrow();
-        classes
-            .into_iter()
-            .filter_map(|c| m.get(&c).map(|t| (c, t.clone())))
+        (reached.classes.iter())
+            .filter_map(|&c| m.get(&c).map(|t| (c, t.clone())))
             .collect()
     });
     Ok(Graph {
         origin: isolate_id(),
-        types,
+        types: reached.types,
         tables,
-        lates,
-        instantiations,
-        weak,
+        lates: reached.lates,
+        instantiations: reached.instantiations,
+        weak: reached.weak,
         hashes,
         moved,
         ..Graph::bare(reached.nodes, r)
@@ -1866,6 +2074,56 @@ mod tests_owners_materialization {
             }
             HEAP.with(|h| h.replace(previous));
         }
+    }
+
+    #[test]
+    fn an_outer_scope_of_a_closure_is_found_one_turn_later() {
+        use crate::layout::{cid, scopes_word};
+        const INNER: i64 = 9_000_003;
+        const OUTER: i64 = 9_000_004;
+        const DEEP: i64 = 9_000_005;
+        const BOX: i64 = 9_000_006;
+        let previous = HEAP.with(|h| h.replace(Heap::new(true)));
+        let classes = |last: i64| {
+            let (frame, list) = HEAP.with(|h| {
+                let mut h = h.borrow_mut();
+                let frame = h.push_frame_with_slots(5);
+                let [inner, outer, deep] = [(0, INNER), (1, OUTER), (2, DEEP)].map(|(slot, c)| {
+                    let object = h.new_object(c, &[(0, false)]);
+                    h.set_root(frame, slot, object);
+                    object
+                });
+                let context = h.new_object(
+                    i64::from(cid::CONTEXT),
+                    &[(inner, true), (outer, true), (last, false)],
+                );
+                h.set_root(frame, 3, context);
+                let beside = h.new_object(BOX, &[(deep, true)]);
+                h.set_root(frame, 4, beside);
+                (frame, h.ref_list(cid::LIST, &[context, beside]))
+            });
+            let nodes = copy_to_graph(list, Carry::Share).ok().unwrap().nodes;
+            HEAP.with(|h| h.borrow_mut().pop_frame(frame));
+            // The context points at the nodes, whenever they were found.
+            let GNode::Instance { fields, .. } = &nodes[1].0 else {
+                panic!("the context has fields");
+            };
+            let class = |i: usize| match &nodes[i].0 {
+                GNode::Instance { cid, .. } => i64::from(*cid),
+                _ => 0,
+            };
+            for (field, expected) in fields.iter().zip([INNER, OUTER]) {
+                assert!(matches!(field.0, GValue::No(i) if class(i) == expected));
+            }
+            assert!(matches!(fields[2], (GValue::Word(word), false) if word == last));
+            [3, 4, 5].map(class)
+        };
+        assert_eq!(classes(7), [INNER, OUTER, DEEP]);
+        let word = scopes_word(&[1, 0]).expect("two scopes");
+        assert_eq!(classes(word), [INNER, DEEP, OUTER]);
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
     }
 
     #[test]

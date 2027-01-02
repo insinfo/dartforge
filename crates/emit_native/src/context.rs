@@ -128,6 +128,10 @@ pub struct Context<'a> {
     /// `main` (with the source SDK, `dart:async` is that of the cached module, and
     /// `from_source` stays empty).
     pub uses_dart_async: bool,
+    /// A library of the program imports or exports `dart:isolate`: a closure can be in a
+    /// message, whose copy reads the scopes of its variables (`layout::scopes_word`). Never in
+    /// the module of an SDK library, which serves every program.
+    pub sends_messages: bool,
     /// P6: the symbols of the source functions with a body (`lower::with_source_body`).
     pub with_source_body: std::sync::OnceLock<std::collections::HashSet<String>>,
     /// `dart:ffi`: the layout of the structs and unions of the program (`lower::ffi::composites`).
@@ -501,6 +505,13 @@ impl<'a> Context<'a> {
             from_source: std::collections::HashSet::new(),
             sdk_rti_ids: std::collections::HashMap::new(),
             uses_dart_async: false,
+            sends_messages: program.libraries.iter().filter(|l| !l.is_sdk).any(|l| {
+                let imports = l.imports.iter().map(|i| i.library);
+                let exports = l.exports.iter().map(|e| e.library);
+                imports
+                    .chain(exports)
+                    .any(|id| program.library(id).uri == "dart:isolate")
+            }),
             with_source_body: std::sync::OnceLock::new(),
             ffi_composites: std::sync::OnceLock::new(),
             ffi_annotations: Default::default(),
@@ -559,6 +570,7 @@ impl<'a> Context<'a> {
     /// here; the program and the other libraries stay out.
     pub fn only_the_library(mut self, lib: LibraryId) -> Self {
         self.sdk_library = true;
+        self.sends_messages = false;
         self.in_module = vec![false; self.program.libraries.len()];
         self.in_module[lib.0 as usize] = true;
         self

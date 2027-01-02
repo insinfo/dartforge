@@ -531,6 +531,16 @@ thread_local! {
     static CANONICAL_TEAROFFS: RefCell<HashMap<(i64, i64), i64>> = RefCell::new(HashMap::default());
 }
 
+/// Whether `code` is the tear-off of an instance method, whose context only holds the
+/// receiver. (The one of a method of an extension is static: its receiver is an argument.)
+pub(crate) fn is_method_tearoff(code: i64) -> bool {
+    TEAROFF_NAMES.with(|m| {
+        m.borrow()
+            .get(&code)
+            .is_some_and(|(_, is_static)| !is_static)
+    })
+}
+
 /// The constant that `c`, an instantiation of a static function, is: the first one
 /// created for that function and those type arguments, a permanent root, so
 /// `identical(f, g)` holds as in the VM (`int Function(int) f = id;` twice, also

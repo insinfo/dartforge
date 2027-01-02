@@ -3887,6 +3887,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     ) {
         let source = self.lower_expr(ast, iterable);
         self.cast_dynamic_for_in_source(iterable, &source, false);
+        self.level += 1;
         // The labels of this loop (both paths below use them; a loop
         // nested in the body cannot see them as its own).
         let labels = std::mem::take(&mut self.pending_labels);
@@ -3950,6 +3951,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.terminate(Terminator::Branch(after));
             self.set_block(after);
         }
+        self.level -= 1;
     }
 
     /// The `for-in` over a runtime list by index. Leaves the current

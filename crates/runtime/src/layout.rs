@@ -580,6 +580,29 @@ pub const fn instance_words(n: usize) -> usize {
     capacity(n) + map_words(n)
 }
 
+/// The high half of the word of [`scopes_word`].
+const SCOPES: i64 = 0x5C0B_E500;
+
+/// The last value of the context of a closure that holds variables of more than one scope,
+/// for the copy of a message: a program expects those of each scope one turn after those of
+/// the scope inside it. Bit `k` says that position `k` starts the next scope out; the
+/// positions from 32 on are of the last one. `levels`: the level of the scope of each
+/// position. `None` when they are all of one.
+///
+/// A variable of the program in the last place can hold the same number: what the copy
+/// carries does not change, only the order in which it is found.
+pub fn scopes_word(levels: &[u32]) -> Option<i64> {
+    let scopes = (levels.windows(2).take(31).enumerate())
+        .filter(|(_, pair)| pair[0] != pair[1])
+        .fold(0u32, |bits, (k, _)| bits | (1 << (k + 1)));
+    (scopes != 0).then_some((SCOPES << 32) | i64::from(scopes))
+}
+
+/// The bits of `word`, if [`scopes_word`] made it; 0 for another number.
+pub const fn scopes_in(word: i64) -> u32 {
+    if word >> 32 == SCOPES { word as u32 } else { 0 }
+}
+
 /// What the sizes below answer for a length whose bytes overflow: more words than
 /// any target has room for, and still few enough for [`block_bytes`] of them (and
 /// the head and the rounding of a region) not to wrap around to a small block.
@@ -775,6 +798,25 @@ pub fn string_hash(units: impl IntoIterator<Item = u16>) -> u32 {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn scopes_start_where_the_level_changes() {
+        let of = |levels: &[u32]| scopes_word(levels).map(scopes_in);
+        assert_eq!(of(&[]), None);
+        assert_eq!(of(&[3, 3, 3]), None);
+        assert_eq!(of(&[2, 1, 1, 0]), Some(0b1010));
+        // A level that the closure captures nothing of leaves no trace.
+        assert_eq!(of(&[5, 0]), Some(0b10));
+        // The last scope takes what no bit can say.
+        let mut many = vec![1; 40];
+        many[39] = 0;
+        assert_eq!(of(&many), None);
+        many[31] = 2;
+        assert_eq!(of(&many), Some(1 << 31));
+        for number in [0, -1, 1 << 40, i64::MIN, 0b1010] {
+            assert_eq!(scopes_in(number), 0);
+        }
+    }
 
     #[test]
     fn layout_size_class_is_monotonic_and_covers() {

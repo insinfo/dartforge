@@ -218,6 +218,10 @@ pub struct FnBuilder<'a, 'c> {
     pub in_const_context: bool,
     /// The value key (`constants.rs`) of each visible `const` local.
     pub local_consts: super::locals::LocalConsts,
+    /// How many functions, loops and initializers of `late` locals are around what is lowered
+    /// now. A program sees the variables of each of them that a closure captures as one scope
+    /// ([`dartforge_runtime::layout::scopes_word`]); a block opens none.
+    pub level: u32,
     /// Set in a builder that reads the keys of constants by value.
     pub keys_by_value: Option<super::value_keys::ValueKeys>,
     /// Inside a `try` statement or a local function: the program can see the
@@ -520,6 +524,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             field_application: None,
             in_const_context: false,
             local_consts: super::locals::LocalConsts::default(),
+            level: 0,
             keys_by_value: None,
             in_try_or_local_function: false,
             match_cache: None,

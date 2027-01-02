@@ -146,7 +146,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if !matches!(ast.stmt(stmt_id).kind, StmtKind::Block(_)) {
             self.mark_position(ast, ast.stmt(stmt_id).span.start);
         }
+        // A `for-in` is around its body, not around what it goes through.
+        let loops = u32::from(matches!(
+            ast.stmt(stmt_id).kind,
+            StmtKind::For { .. } | StmtKind::While { .. } | StmtKind::DoWhile { .. }
+        ));
+        self.level += loops;
         self.lower_stmt_in_place(ast, stmt_id);
+        self.level -= loops;
         self.position = previous;
     }
 

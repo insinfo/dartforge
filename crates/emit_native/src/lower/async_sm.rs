@@ -308,6 +308,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         b.mixin_application = self.mixin_application;
+        b.level = self.level;
         // `return e` and `yield e`: `e` against the value or the element type.
         b.return_context = ret.and_then(|t| self.suspended_value_type(t, ty));
         let env = Operand::Val(b.add_param("env".to_string(), Type::Ref));
@@ -964,6 +965,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if self.is_terminated() {
             return;
         }
+        self.level += 1;
         let labels = std::mem::take(&mut self.pending_labels);
         let it_c = it.clone();
         let mut loop_fn = |b: &mut Self| {
@@ -1019,6 +1021,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             b.set_block(after);
         };
         self.lower_try_with(ast, &mut loop_fn, &[], Some(&mut cancel));
+        self.level -= 1;
     }
 
     /// Creates the resumption block of state `k`, suspended in `suspends`.

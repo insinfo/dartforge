@@ -1109,6 +1109,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 body,
                 ..
             } => {
+                self.level += 1;
                 self.open_scope();
                 match init {
                     Some(ForInit::Variables(list)) => self.declare_variables(ast, list),
@@ -1155,6 +1156,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.terminate(Terminator::Branch(head));
                 self.set_block(end);
                 self.close_scope();
+                self.level -= 1;
             }
             CollectionElement::ForIn {
                 await_: true,
@@ -1177,12 +1179,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.cast_dynamic_for_in_source(*iterable, &source, false);
                 let source = self.coerce(source, Type::Ref);
                 let fn_body: &CollectionElement = body;
+                self.level += 1;
                 self.iterate_source(source, &mut |s: &mut Self, x: Operand| {
                     s.open_scope();
                     s.bind_for_in_target(ast, for_target, x, *iterable, false, span);
                     s.collection_element(ast, target.clone(), typ, fn_body, span, expected);
                     s.close_scope();
                 });
+                self.level -= 1;
             }
         }
     }

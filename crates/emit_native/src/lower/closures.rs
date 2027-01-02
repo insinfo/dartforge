@@ -303,12 +303,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .filter_map(|s| self.lookup_local(s).map(|l| (s, l)))
                 .collect();
         // A captured `late` local with an initializer: the closure may run the
-        // initializer, so it also captures what the initializer reads. Only the
-        // first `named` captures are visible by name in the body.
+        // initializer, so it also captures what the initializer reads, which has no name in
+        // the body.
         let named = captures.len();
         super::locals::add_late_dependencies(&mut captures);
+        // The scopes from the inside out, and the variables of each in the order of their
+        // declarations, not of their uses: a program sees it in the copy of a message, in the
+        // order of the `hashCode` calls and in what a refusal names.
+        let mut captures: Vec<_> = captures.into_iter().enumerate().collect();
+        captures.sort_by_key(|(_, (_, l))| (std::cmp::Reverse(l.level), l.declared));
+        let (found, captures): (Vec<usize>, Vec<_>) = captures.into_iter().unzip();
         let with_this = self.this_param.is_some();
         let base = usize::from(with_this);
+        // The receiver is the first variable of the outermost scope.
+        let this_at = captures.iter().take_while(|(_, l)| l.level > 0).count();
+        let place = |i: usize| i + usize::from(with_this && i >= this_at);
 
         // The name carries the fingerprint of what the body expects from the environment
         // (the captures, in order, with the mode and the type; the `this`; the type
@@ -322,6 +331,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.type_tuple.is_some(),
             f.type_params.len()
         );
+        if with_this && this_at > 0 {
+            shape.push_str(&format!("this at {this_at};"));
+        }
         // Generic closure (local `T f<T>()`, `<T>(x) => …`): its type
         // arguments come in the hidden slot of the call and join, in the tuple of the
         // body, after those of its creator (`M<n_outside + i>`).
@@ -352,9 +364,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // captures, or a `Ref` capture (or the handle of its cell) without
         // `this` —, the closure keeps the value itself in place of the environment, and
         // the body receives it as the `env` parameter: without the environment object
-        // (one allocation and one indirection less; the VM keeps the capture in the
-        // `Context` only when there is more than one). Excluded: an `async`/generator body
-        // (the frame keeps the environment), generic, type tuple, `late`.
+        // (one allocation and one indirection less). Excluded: an `async`/generator body
+        // (the frame keeps the environment), generic, type tuple, `late`. The copy of a
+        // message knows this form by the class of the value (`held_by_closure`, runtime).
         let direct = f.modifier == AsyncModifier::None
             && !generic
             && self.type_tuple.is_none()
@@ -417,6 +429,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ret_repr,
         );
         b.mixin_application = self.mixin_application;
+        b.level = self.level + 1;
         // The local `const`s in scope (a default value may name one): their
         // initializers, which are constant, evaluated again.
         b.local_consts = self.local_consts.clone();
@@ -440,7 +453,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .enumerate()
                 .find(|(_, (_, l))| l.offset.is_some_and(|o| self.wait_link_at(ast, o)))
                 .map(|(i, (_, l))| crate::hir::WaitLink {
-                    index: if direct { 0 } else { base + i },
+                    index: if direct { 0 } else { place(i) },
                     direct,
                     cell: matches!(l.mode, Mode::Cell(_) | Mode::Environment { cell: true, .. }),
                 });
@@ -475,6 +488,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     finalizable: l.finalizable,
                     scope: 0,
                     offset: None,
+                    declared: l.declared,
+                    level: l.level,
                     late: None,
                 },
             );
@@ -482,7 +497,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let t = b.emit(
                 Instruction::EnvGet {
                     env: env_b.clone(),
-                    index: 0,
+                    index: this_at,
                 },
                 Type::Ref,
             );
@@ -496,12 +511,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let places: Vec<(usize, Type)> = captures
             .iter()
             .enumerate()
-            .map(|(i, (_, l))| (base + i, if l.ty.is_vector() { Type::Ref } else { l.ty }))
+            .map(|(i, (_, l))| (place(i), if l.ty.is_vector() { Type::Ref } else { l.ty }))
             .collect();
         if !direct {
             let bound = b.locals_in_env(&env_b, &captures, &places);
-            for ((sym, _), local) in captures.iter().zip(bound).take(named) {
-                b.bind_local_as(*sym, local);
+            for (((sym, _), local), found) in captures.iter().zip(bound).zip(found) {
+                if found < named {
+                    b.bind_local_as(*sym, local);
+                }
             }
         }
         // RTI: the closure sees the type variables of its creator (`T` of the
@@ -616,7 +633,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // their defaults (`T2 extends Map<Q1, T1>`), one that mentions the
         // enclosing functions' parameters (`M<i>`) is read in the outer tuple
         // at the entry, and one that mentions the class's (`P<i>`) is read
-        // from the instantiation of the captured `this` (environment slot 0,
+        // from the instantiation of the captured `this` (in the environment,
         // already there for every closure created in an instance member).
         // Without a receiver (no `this` where the closure was created), a
         // bound over the class's parameters stays `dynamic`.
@@ -653,7 +670,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 e.this_param = Some(e.emit(
                     Instruction::EnvGet {
                         env: env_e.clone(),
-                        index: 0,
+                        index: this_at,
                     },
                     Type::Ref,
                 ));
@@ -744,7 +761,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         e.emit(
                             Instruction::EnvGet {
                                 env: env_e.clone(),
-                                index: 0,
+                                index: this_at,
                             },
                             Type::Ref,
                         )
@@ -818,12 +835,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.absorb(e);
 
         // --- creation --------------------------------------------------------
-        let mut values = Vec::with_capacity(base + captures.len());
+        let mut values = Vec::with_capacity(base + captures.len() + 2);
         // The `this` of an extension member may be a number or a `bool` without a
         // box; in the environment it is a `Ref`, as every body reads it.
-        if let Some(t) = self.this_param.clone() {
-            values.push(self.coerce(t, Type::Ref));
-        }
+        let this = (self.this_param.clone()).map(|t| self.coerce(t, Type::Ref));
         for ((_, l), (_, ty)) in captures.iter().zip(&places) {
             let v = match self.local_cell(l) {
                 Some(c) => c,
@@ -834,10 +849,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             };
             values.push(v);
         }
+        if let Some(this) = this {
+            values.insert(this_at, this);
+        }
         if let Some(t) = self.type_tuple.clone() {
             // The tuple goes raw into the context (`I64`), as the `EnvGet` of the body reads it.
             let t = self.coerce(t, Type::I64);
             values.push(t);
+        }
+        if self.ctx.sends_messages {
+            // Last, where no body reads: for the copy of a message only.
+            let mut levels: Vec<u32> = captures.iter().map(|(_, l)| l.level).collect();
+            if with_this {
+                levels.insert(this_at, 0);
+            }
+            values.extend(
+                dartforge_runtime::layout::scopes_word(&levels)
+                    .map(|word| Operand::Constant(Constant::Int(word))),
+            );
         }
         let env = if direct {
             let v = values.pop().expect("the value of the direct environment");
