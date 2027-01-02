@@ -2688,6 +2688,8 @@ pub fn emit_intrinsic(
                     && e.ctx.filter.is_none_or(|f| f.host_values())
             } else if name == "JAVASCRIPT_FUNCTIONS" {
                 e.ctx.javascript_functions
+            } else if name == "EXTERNAL_TO_STRING" {
+                e.ctx.program.declares_external_to_string(e.ctx.interner)
             } else {
                 SdkMode::flag(&name)?
             };

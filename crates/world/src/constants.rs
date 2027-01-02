@@ -363,6 +363,9 @@ impl<'a> Constants<'a> {
             "NAMED_SOURCE_NAMES" => Some(Value::Bool(self.named_source_names.get())),
             "WEB_PEERS" => Some(Value::Bool(self.native_dispatch())),
             "JAVASCRIPT_FUNCTIONS" => Some(Value::Bool(p.has_javascript_functions())),
+            "EXTERNAL_TO_STRING" => {
+                Some(Value::Bool(p.declares_external_to_string(self.e.interner)))
+            }
             "HOST_VALUES" => Some(Value::Bool(self.host_values())),
             "MINIFIED" | "LEGACY" | "EXTRA_NULL_SAFETY_CHECKS" | "PRINT_LEGACY_STARS" => {
                 Some(Value::Bool(false))

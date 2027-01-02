@@ -1047,6 +1047,25 @@ impl Program {
         self.imports_interop()
             || (self.functions.iter()).any(|f| f.external && !self.library(f.library).is_sdk)
     }
+    /// Whether a class of the program, which is one of JavaScript interop, declares
+    /// `external String toString()`. dart2js then calls the member of JavaScript for the
+    /// text of every object of JavaScript without a class in Dart, used or not.
+    ///
+    /// ```
+    /// use dartforge_elements::model::Program;
+    /// assert!(!Program::default().declares_external_to_string(&Default::default()));
+    /// ```
+    pub fn declares_external_to_string(&self, interner: &Interner) -> bool {
+        let Some(name) = interner.lookup("toString") else {
+            return false;
+        };
+        self.classes.iter().any(|class| {
+            class.kind == ClassKind::Class
+                && !self.library(class.library).is_sdk
+                && (class.instance_members.get(&name))
+                    .is_some_and(|&member| self.function(member).external)
+        })
+    }
     /// Whether an object can come whose class has to be looked for: one of another
     /// window, which has prototypes of its own, or a `Proxy`. It comes from interop or
     /// from the DOM; what only the SDK imports brings none.

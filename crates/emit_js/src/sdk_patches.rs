@@ -4003,6 +4003,11 @@ bool _hostEquals(x, y) {
 /// The text of [obj], an object or a function of JavaScript.
 String _hostText(obj) {
   if (JS<bool>('!', 'Array.isArray(#)', obj)) return JSArray.foreignText(obj);
+  // dart2js calls the member of JavaScript if a class of `package:js` declares it: an
+  // object without it throws a `NoSuchMethodError`.
+  if (JS_GET_FLAG('EXTERNAL_TO_STRING') && _hostClass(obj) == null) {
+    return JS<String>('!', 'String(#.toString())', obj);
+  }
   // A function may be one of Dart that JavaScript got (`toJS`).
   final classRef = JS<bool>('!', 'typeof # == "function"', obj)
       ? JS_CLASS_REF(JSFunction)
