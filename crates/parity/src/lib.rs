@@ -27,6 +27,7 @@ pub mod projects;
 pub mod scoreboard;
 
 use analysis::{AnalysisResult, Engine};
+use dartforge_elements::sdk::SdkVersion;
 use oracle::Record;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -240,8 +241,9 @@ pub fn manifest_diagnostics(
 /// (`analyzeAnalysisOptions`, `dartforge_analysis::non_dart::options`), in
 /// JSON v1. An `include:` is relative to the including file, or `package:`
 /// through the `package_config.json` found above the root. The SDK constraint
-/// is not passed: a lint rule removed with `since` is not reported.
-pub fn options_diagnostics(root: &Path) -> Vec<json::DiagJson> {
+/// is not passed: a lint rule removed with `since` is not reported. `sdk` is the
+/// version of the SDK in use ([`Engine::sdk_version`]).
+pub fn options_diagnostics(root: &Path, sdk: Option<SdkVersion>) -> Vec<json::DiagJson> {
     let file = root.join("analysis_options.yaml");
     let Ok(text) = std::fs::read_to_string(&file) else {
         return Vec::new();
@@ -263,6 +265,7 @@ pub fn options_diagnostics(root: &Path) -> Vec<json::DiagJson> {
         context_root: root_text.as_ref(),
         resolver: &resolver,
         sdk_allows: None,
+        sdk,
     };
     let lines = json::LineIndex::new(&text);
     let path = file.to_string_lossy();

@@ -22,7 +22,7 @@ use crate::bridge;
 use dartforge_diagnostics::{Diagnostic, Span, codes};
 use dartforge_elements::address::{AddressTarget, address_of, analyzed_address, directive_text};
 use dartforge_elements::model::{LibraryId, Program, UnitId};
-use dartforge_elements::sdk::SdkLayout;
+use dartforge_elements::sdk::{SdkLayout, SdkVersion};
 use dartforge_frontend::ast::DirectiveKind;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1854,6 +1854,11 @@ impl Engine {
                 .collect();
         }
         Some(r)
+    }
+
+    /// The version of the SDK in use, when it declares one.
+    pub fn sdk_version(&self) -> Option<SdkVersion> {
+        self.sdk.version
     }
 
     /// [`Engine::analyze_with`] over canonical paths.

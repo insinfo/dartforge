@@ -14,6 +14,7 @@ pub mod manifest;
 pub mod names_g;
 pub mod options;
 pub mod pubspec;
+pub mod table_3_14_g;
 pub mod yaml;
 
 /// A diagnostic code of a non-Dart file (`AnalysisOptions*Code`,

@@ -216,7 +216,10 @@ pub fn run(
                 // The package's `pubspec.yaml`, when the target is its folder.
                 if target.is_dir() && *target == root {
                     v.extend(dartforge_parity::pubspec_diagnostics(&root, &options));
-                    v.extend(dartforge_parity::options_diagnostics(&root));
+                    v.extend(dartforge_parity::options_diagnostics(
+                        &root,
+                        engine.sdk_version(),
+                    ));
                     v.extend(dartforge_parity::manifest_diagnostics(&root, &options));
                 }
                 let files: Vec<PathBuf> = if target.is_dir() {

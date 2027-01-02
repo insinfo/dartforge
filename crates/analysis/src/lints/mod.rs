@@ -59,6 +59,8 @@ pub enum RuleState {
     Experimental,
     /// Only for the SDK itself.
     Internal,
+    /// Not for use yet (3.14).
+    Testing,
     Deprecated,
     Removed,
 }

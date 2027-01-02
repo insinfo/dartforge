@@ -14,14 +14,19 @@
 //! checked (only the section's format); a removed rule always comes out as
 //! `removed_lint`, because the rule table does not keep the replacement
 //! (`replaced_lint`).
+//! The names of the codes and the rules are those of 3.14.5 with that SDK or a newer
+//! one ([`Names`]); the rest of the validation is that of 6.11.0 with any SDK.
 //! Written without compiling or running (2026-10-05).
 
 use super::codes_g::options as c;
 use super::names_g::CODE_NAMES;
+use super::table_3_14_g as table_3_14;
 use super::yaml::{self, Node, Value};
 use super::{NonDartCode, Report};
 use crate::lints::{self, RuleState};
 use dartforge_diagnostics::Span;
+use dartforge_elements::sdk::SdkVersion;
+use dartforge_frontend::LanguageVersion;
 use std::path::{Path, PathBuf};
 
 /// What the validation needs to know from outside the file.
@@ -34,6 +39,8 @@ pub struct OptionsContext<'a> {
     pub resolver: &'a dyn Fn(&Path, &str) -> Option<PathBuf>,
     /// `sdkVersionConstraint.allows(version)`; `None` without an SDK constraint.
     pub sdk_allows: Option<&'a dyn Fn((u32, u32, u32)) -> bool>,
+    /// The version of the SDK in use, when it is known.
+    pub sdk: Option<SdkVersion>,
 }
 
 /// `quotedAndCommaSeparatedWithAnd`.
@@ -75,18 +82,88 @@ const ERROR_VALUES: [&str; 7] = [
     "ignore", "false", "include", "true", "error", "info", "warning",
 ];
 
-/// The name (in upper case) is that of a diagnostic code, of a lint rule, or of
-/// the removed code that is still accepted.
-fn is_known_code(upper: &str) -> bool {
-    CODE_NAMES.binary_search(&upper).is_ok()
-        || lints::table_g::RULES
-            .iter()
-            .any(|r| r.name.eq_ignore_ascii_case(upper))
-        || upper == "MISSING_RETURN"
+/// A registered lint rule.
+#[derive(Debug, Clone, Copy)]
+pub struct Rule {
+    pub name: &'static str,
+    pub state: RuleState,
+    /// The version of the state's `since:`, when there is one.
+    pub since: Option<(u32, u32, u32)>,
+    /// `incompatibleRules`.
+    pub incompatible: &'static [&'static str],
+}
+
+/// The diagnostic codes and the lint rules that the analyzer of the SDK in use
+/// has: those of 3.14.5, or those of 3.6.2 with an SDK older than 3.14 or of an
+/// unknown version.
+#[derive(Clone, Copy)]
+struct Names {
+    since_3_14: bool,
+}
+
+impl Names {
+    fn of(sdk: Option<SdkVersion>) -> Names {
+        Names {
+            since_3_14: sdk.is_some_and(|v| v.language >= LanguageVersion::new(3, 14)),
+        }
+    }
+
+    /// The name (in upper case) is that of a diagnostic code, of a lint rule, or of
+    /// a removed code that is still accepted.
+    fn is_known_code(self, upper: &str) -> bool {
+        if self.since_3_14 {
+            return table_3_14::CODE_NAMES.binary_search(&upper).is_ok()
+                || self.rule(upper).is_some()
+                || [
+                    "MISSING_RETURN",
+                    "PLUGINS_IN_INNER_OPTIONS",
+                    "UNDEFINED_ANNOTATION",
+                ]
+                .contains(&upper);
+        }
+        CODE_NAMES.binary_search(&upper).is_ok()
+            || lints::table_g::RULES
+                .iter()
+                .any(|r| r.name.eq_ignore_ascii_case(upper))
+            || upper == "MISSING_RETURN"
+    }
+
+    /// The registered rule named `name`; 3.14 does not look at the case.
+    fn rule(self, name: &str) -> Option<Rule> {
+        if self.since_3_14 {
+            let name = name.to_lowercase();
+            let rules = &table_3_14::RULES;
+            let found = rules.binary_search_by(|r| r.name.cmp(name.as_str()));
+            return found.ok().map(|i| rules[i]);
+        }
+        lints::rule(name).map(|r| Rule {
+            name: r.name,
+            state: r.state,
+            since: r.since,
+            incompatible: r.incompatible,
+        })
+    }
+
+    fn unrecognized_error_code(self) -> &'static NonDartCode {
+        if self.since_3_14 {
+            &table_3_14::UNRECOGNIZED_ERROR_CODE
+        } else {
+            &c::UNRECOGNIZED_ERROR_CODE
+        }
+    }
+
+    fn undefined_lint(self) -> &'static NonDartCode {
+        if self.since_3_14 {
+            &table_3_14::UNDEFINED_LINT
+        } else {
+            &c::UNDEFINED_LINT
+        }
+    }
 }
 
 struct Validator<'a> {
     out: Vec<Report>,
+    names: Names,
     sdk_allows: Option<&'a dyn Fn((u32, u32, u32)) -> bool>,
     is_root_file: bool,
 }
@@ -185,9 +262,9 @@ impl Validator<'_> {
         for (k, v) in pairs {
             if k.is_scalar()
                 && let Some(name) = text_of(k)
-                && !is_known_code(&name.to_uppercase())
+                && !self.names.is_known_code(&name.to_uppercase())
             {
-                self.report(&c::UNRECOGNIZED_ERROR_CODE, k, &[name]);
+                self.report(self.names.unrecognized_error_code(), k, &[name]);
             }
             if v.is_scalar() {
                 let value = text_of(v).unwrap_or("null");
@@ -275,8 +352,10 @@ impl Validator<'_> {
         for item in items {
             match item.text() {
                 Some(name) => {
-                    if !SEVERITIES.contains(&name) && !is_known_code(&name.to_uppercase()) {
-                        self.report(&c::UNRECOGNIZED_ERROR_CODE, item, &[name]);
+                    if !SEVERITIES.contains(&name)
+                        && !self.names.is_known_code(&name.to_uppercase())
+                    {
+                        self.report(self.names.unrecognized_error_code(), item, &[name]);
                     }
                 }
                 None => self.report(&c::INVALID_SECTION_FORMAT, item, &["cannot-ignore"]),
@@ -371,8 +450,8 @@ impl Validator<'_> {
         };
         for (node, enabled) in entries {
             let Some(name) = text_of(node) else { continue };
-            let Some(rule) = lints::rule(name) else {
-                self.report(&c::UNDEFINED_LINT, node, &[name]);
+            let Some(rule) = self.names.rule(name) else {
+                self.report(self.names.undefined_lint(), node, &[name]);
                 continue;
             };
             if enabled {
@@ -542,8 +621,10 @@ impl OptionsAnalysis<'_> {
     /// `validate`: the options of `file` and, through `include:`, the included ones.
     fn validate(&mut self, file: &Path, options: &Node, source: &str) {
         let is_root_file = self.initial_include.is_none();
+        let names = Names::of(self.ctx.sdk);
         let mut v = Validator {
             out: Vec::new(),
+            names,
             sdk_allows: self.ctx.sdk_allows,
             is_root_file,
         };
@@ -552,6 +633,7 @@ impl OptionsAnalysis<'_> {
         let Some(include) = options.field("include") else {
             let mut v = Validator {
                 out: Vec::new(),
+                names,
                 sdk_allows: None,
                 is_root_file,
             };
@@ -611,6 +693,7 @@ impl OptionsAnalysis<'_> {
                 }
                 let mut v = Validator {
                     out: Vec::new(),
+                    names,
                     sdk_allows: None,
                     is_root_file,
                 };
@@ -667,12 +750,17 @@ mod tests {
 
     /// `(code name, range text)` of each report, without includes.
     fn findings(source: &str) -> Vec<(&'static str, String)> {
+        findings_with(source, None)
+    }
+
+    fn findings_with(source: &str, sdk: Option<&str>) -> Vec<(&'static str, String)> {
         let without_includes = |_: &Path, _: &str| None;
         let ctx = OptionsContext {
             file: Path::new("analysis_options.yaml"),
             context_root: ".",
             resolver: &without_includes,
             sdk_allows: None,
+            sdk: sdk.and_then(SdkVersion::parse),
         };
         analyze(source, &ctx)
             .into_iter()
@@ -720,6 +808,62 @@ mod tests {
             findings("linter:\n  regras: []\n"),
             vec![("unsupported_option_with_legal_value", "regras".to_string())]
         );
+    }
+
+    /// What `dart analyze` says of names that one of the two versions does not have.
+    #[test]
+    fn names_of_each_sdk() {
+        let source = "analyzer:
+  errors:
+    deprecated_subclass: ignore
+    unnecessary_underscores: ignore
+    macro_error: ignore
+    plugins_in_inner_options: ignore
+    missing_return: ignore
+    no_such_code: ignore
+    prefer_iterable_wheretype: ignore
+  cannot-ignore:
+    - unused_element_parameter
+    - external_field
+linter:
+  rules:
+    - unnecessary_underscores
+    - prefer_iterable_whereType
+    - prefer_iterable_wheretype
+    - analyzer_use_new_elements
+    - no_such_rule
+";
+        let code = |name: &str| ("unrecognized_error_code", name.to_string());
+        let lint = |name: &str| ("undefined_lint", name.to_string());
+        let old = vec![
+            code("deprecated_subclass"),
+            code("unnecessary_underscores"),
+            code("plugins_in_inner_options"),
+            code("no_such_code"),
+            code("unused_element_parameter"),
+            lint("unnecessary_underscores"),
+            lint("prefer_iterable_wheretype"),
+            lint("no_such_rule"),
+        ];
+        assert_eq!(findings_with(source, Some("3.6.2")), old);
+        assert_eq!(findings_with(source, None), old);
+        assert_eq!(
+            findings_with(source, Some("3.14.5")),
+            vec![
+                code("macro_error"),
+                code("no_such_code"),
+                code("external_field"),
+                ("duplicate_rule", "prefer_iterable_wheretype".to_string()),
+                lint("analyzer_use_new_elements"),
+                lint("no_such_rule"),
+            ]
+        );
+    }
+
+    #[test]
+    fn names_of_3_14_are_sorted() {
+        assert!(table_3_14::CODE_NAMES.is_sorted());
+        assert!(table_3_14::RULES.is_sorted_by(|a, b| a.name < b.name));
     }
 
     #[test]

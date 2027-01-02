@@ -3132,7 +3132,7 @@ fn analyze_package(
         if options_yaml.is_file() && changed_(&options_yaml) {
             yaml.push((
                 options_yaml.clone(),
-                dartforge_parity::options_diagnostics(root),
+                dartforge_parity::options_diagnostics(root, engine.sdk_version()),
             ));
         }
         if pubspec_yaml.is_file() && (changed_(&pubspec_yaml) || changed_(&options_yaml)) {
