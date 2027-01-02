@@ -8,20 +8,21 @@
 
 use super::{LlvmEmitter, slot_hash};
 use crate::hir::{ConstantKind, ConstantSlot};
+use std::collections::HashMap;
 use std::fmt::Write;
 
 const ENUM: &str = "; df.enum ";
 const DELETED: &str = "; df.enum.deleted ";
+const LEFT: &str = "; df.enum.left ";
 
 /// The values of the enums that the IR of a generation declares, and those that it or
-/// an earlier one deleted.
+/// an earlier one lost.
 pub(crate) fn ir_enum_values(ir: &str) -> Vec<ConstantSlot> {
     ir.lines()
         .filter_map(|l| {
-            let (rest, deleted) = match l.strip_prefix(DELETED) {
-                Some(rest) => (rest, true),
-                None => (l.strip_prefix(ENUM)?, false),
-            };
+            let (start, rest) = [ENUM, DELETED, LEFT]
+                .into_iter()
+                .find_map(|start| Some((start, l.strip_prefix(start)?)))?;
             let mut p = rest.split(' ');
             let class = p.next()?.parse().ok()?;
             let value = p.next()?.to_string();
@@ -29,32 +30,76 @@ pub(crate) fn ir_enum_values(ir: &str) -> Vec<ConstantSlot> {
             Some(ConstantSlot {
                 value,
                 getter: String::new(),
-                kind: if deleted {
-                    ConstantKind::DeletedEnum { class, name }
-                } else {
-                    ConstantKind::Enum { class, name }
+                kind: match start {
+                    ENUM => ConstantKind::Enum { class, name },
+                    DELETED => ConstantKind::DeletedEnum { class, name },
+                    _ => ConstantKind::LeftEnum { class, name },
                 },
             })
         })
         .collect()
 }
 
+/// The numbers of the enum values of the earlier generations (`lower::variable_path`): a
+/// value that comes back to its enum is another object, and the old code still reads the
+/// old one.
+#[derive(Default)]
+pub struct EnumNames {
+    /// The last number of each path, and whether its value was not deleted: one of an enum
+    /// that left the program is the same object when the enum comes back.
+    last: HashMap<String, (u32, bool)>,
+}
+
+impl EnumNames {
+    /// From the values of the previous generation ([`ir_enum_values`]).
+    pub(crate) fn new(previous: &[ConstantSlot]) -> Self {
+        let mut last = HashMap::new();
+        for slot in previous {
+            let path = slot.value.strip_prefix("dfg.").unwrap_or(&slot.value);
+            let Some((path, Ok(number))) =
+                path.rsplit_once('.').map(|(p, n)| (p, n.parse::<u32>()))
+            else {
+                continue;
+            };
+            let live = !matches!(slot.kind, ConstantKind::DeletedEnum { .. });
+            let entry = last.entry(path.to_string()).or_insert((number, live));
+            *entry = (*entry).max((number, live));
+        }
+        Self { last }
+    }
+
+    /// The number of the enum value of path `path`: 0 for the first of that name.
+    pub(crate) fn number(&self, path: &str) -> u32 {
+        match self.last.get(path) {
+            Some(&(n, live)) => n + u32::from(!live),
+            None => 0,
+        }
+    }
+}
+
 /// Adds to the constants `slots` of a generation the enum values that the `previous`
-/// one had and this one does not, and those that were already deleted.
-pub(crate) fn add_deleted_values(slots: &mut Vec<ConstantSlot>, previous: Vec<ConstantSlot>) {
+/// one had and this one does not, and those that an earlier one lost. `is_enum`: the
+/// program still has an enum of that class id.
+pub(crate) fn add_deleted_values(
+    slots: &mut Vec<ConstantSlot>,
+    previous: Vec<ConstantSlot>,
+    is_enum: &dyn Fn(u32) -> bool,
+) {
     for mut slot in previous {
-        if let ConstantKind::Enum { class, name } = &slot.kind {
+        if let ConstantKind::Enum { class, name } | ConstantKind::LeftEnum { class, name } =
+            &slot.kind
+        {
             if slots.iter().any(|s| s.value == slot.value) {
                 continue;
             }
-            slot.kind = ConstantKind::DeletedEnum {
-                class: *class,
-                name: name.clone(),
+            let (class, name) = (*class, name.clone());
+            slot.kind = if is_enum(class) {
+                ConstantKind::DeletedEnum { class, name }
+            } else {
+                ConstantKind::LeftEnum { class, name }
             };
         }
-        if !slots.contains(&slot) {
-            slots.push(slot);
-        }
+        slots.push(slot);
     }
 }
 
@@ -65,6 +110,7 @@ impl LlvmEmitter<'_> {
             let (start, class, name) = match &s.kind {
                 ConstantKind::Enum { class, name } => (ENUM, class, name),
                 ConstantKind::DeletedEnum { class, name } => (DELETED, class, name),
+                ConstantKind::LeftEnum { class, name } => (LEFT, class, name),
                 _ => continue,
             };
             let name = crate::context::escape_str(name);
@@ -80,11 +126,6 @@ impl LlvmEmitter<'_> {
         let mut rows = Vec::new();
         let slots = &self.module.constant_slots;
         for s in slots {
-            // A value that came back is a new object, in the slot of the deleted one.
-            let deleted = matches!(s.kind, ConstantKind::DeletedEnum { .. });
-            if deleted && slots.iter().any(|t| t.value == s.value && t != s) {
-                continue;
-            }
             let slot = |name: &str| self.slot_index.get(&slot_hash(name));
             let flag = format!("{}$ok", s.value);
             // One that the live generation does not have was never read.
@@ -96,6 +137,7 @@ impl LlvmEmitter<'_> {
                 ConstantKind::Object => dartforge_runtime::abi::CONSTANT_OBJECT,
                 ConstantKind::Enum { .. } => dartforge_runtime::abi::CONSTANT_ENUM,
                 ConstantKind::DeletedEnum { .. } => dartforge_runtime::abi::CONSTANT_DELETED,
+                ConstantKind::LeftEnum { .. } => continue,
             };
             let getter = match &s.kind {
                 ConstantKind::Scalar => "null".to_string(),

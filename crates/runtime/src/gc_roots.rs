@@ -683,7 +683,8 @@ pub const CONSTANT_SCALAR: i64 = 0;
 pub const CONSTANT_OBJECT: i64 = 1;
 /// A value of an `enum`: its object stays, with the index and the fields of the new code.
 pub const CONSTANT_ENUM: i64 = 2;
-/// A value the `enum` no longer has.
+/// A value the `enum` no longer has: its object stays in the slot, for the code of the
+/// earlier generations that is still alive.
 pub const CONSTANT_DELETED: i64 = 3;
 
 /// The constants already read take the value they have in the new generation, at the
@@ -714,7 +715,7 @@ pub unsafe extern "C" fn dartforge_refresh_constants(
                 continue;
             }
             // A constant may use any other one: none of the old ones is read again.
-            if row.kind != CONSTANT_ENUM {
+            if !matches!(row.kind, CONSTANT_ENUM | CONSTANT_DELETED) {
                 *ready = 0;
             }
             *value

@@ -1492,6 +1492,11 @@ pub enum ConstantKind {
         class: u32,
         name: String,
     },
+    /// A value of an enum that left the program: its objects stay as they were.
+    LeftEnum {
+        class: u32,
+        name: String,
+    },
 }
 
 impl Module {

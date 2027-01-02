@@ -650,6 +650,89 @@ fn cli_a_class_that_comes_back_with_other_fields_finds_its_objects() {
     );
 }
 
+/// The code of the earlier generations that is still alive reads the objects it always
+/// read: of a value that the enum lost, and of an enum that left the program, whose
+/// values also stay as they were.
+#[test]
+fn cli_old_code_reads_the_values_that_an_enum_lost() {
+    check_live_versions(
+        "enum_value_lost",
+        &[
+            "v1 waiting",
+            "v2 [L true 1 1 -1 Deleted enum value from Side, R false 2 null 0 right, T false 3 null 1 top]",
+        ],
+    );
+    check_live_versions(
+        "enum_left",
+        &[
+            "v1 waiting",
+            "v2 [L true 1 1 0 left, R false 2 null 1 right, T false 3 null 2 top, 0 Lone.one]",
+        ],
+    );
+}
+
+/// A value that comes back to its enum is another object, also twice, and the code of the
+/// first generation still knows the first one.
+#[test]
+fn cli_an_enum_value_that_comes_back_is_another_object() {
+    let old = "Side.Deleted enum value from Side";
+    check_live_versions(
+        "enum_value_returns",
+        &[
+            "v1 [Side.left, Side.right] 2",
+            &format!("v2 [{old}, Side.right] 2"),
+            &format!("v3 [{old}, Side.right, Side.left] false true 0"),
+            &format!("v4 [{old}, Side.right, Side.left] false true 1"),
+            &format!("v5 [{old}, Side.right, {old}] 3 [L, R]"),
+        ],
+    );
+    // Also for a constant that only names the value.
+    check_live_versions(
+        "enum_alias",
+        &[
+            "v1 E.a true true",
+            "v2 E.Deleted enum value from E false true",
+            "v3 E.Deleted enum value from E false true",
+        ],
+    );
+}
+
+/// An enum that comes back finds the objects of its values, also for the old code; one
+/// that is not in it any more is a deleted value.
+#[test]
+fn cli_an_enum_that_comes_back_finds_its_values() {
+    check_live_versions(
+        "enum_back",
+        &[
+            "v1 [E.a, E.b, E.c]",
+            "v2 [E.a, E.b, E.c]",
+            "v3 [E.a, E.b, E.c] 1 2 0 y true true | E.a true",
+            "v4 [E.a, E.Deleted enum value from E, E.c] 1 -1 0 y true true | E.a true",
+        ],
+    );
+}
+
+/// A value and another constant of the enum exchange their names.
+#[test]
+fn cli_an_enum_value_and_a_constant_exchange_their_names() {
+    check_live_versions(
+        "enum_value_renamed",
+        &[
+            "v1 [E.b, E.c] 1 1",
+            "v2 [E.b, E.Deleted enum value from E] E.a 1 7",
+        ],
+    );
+    // The old code does not run the method that took the name of the value.
+    let old = "E.Deleted enum value from E";
+    check_live_versions(
+        "enum_value_to_method",
+        &[
+            "v1 [E.b, E.c]",
+            &format!("v2 [E.b, {old}] a method | {old} true"),
+        ],
+    );
+}
+
 /// A function that left the program chooses by the value of the enum, not by the
 /// index that the new text gives to it.
 #[test]

@@ -11,7 +11,8 @@
 
 use super::fn_builder::FnBuilder;
 use super::locals::{LocalConst, LocalConsts};
-use dartforge_elements::model::{Element, UnitId, VariableId, VariableRef};
+use crate::context::Context;
+use dartforge_elements::model::{Element, LibraryId, UnitId, VariableId, VariableRef};
 use dartforge_frontend::ast::{self, CollectionElement, DeclKind, ExprId, ExprKind};
 use dartforge_types::resolved::Resolved;
 use std::cell::{Cell, RefCell};
@@ -53,14 +54,19 @@ pub(super) fn shortened(key: String) -> String {
     format!("h:{hash:016x}:{}", key.len())
 }
 
+/// `library` is not one of the SDK.
+pub(super) fn of_program(ctx: &Context, library: LibraryId) -> bool {
+    !ctx.program.library(library).is_sdk && !ctx.from_source.contains(&library)
+}
+
 /// A number for what the names of types mean in the program, without the SDK: the imports and
 /// the exports, the typedefs, and the types in the header of each declaration (`extends`,
 /// `implements`, `with`, `on`, bounds, representation of an extension type).
-fn types_hash(ctx: &crate::context::Context) -> i64 {
+fn types_hash(ctx: &Context) -> i64 {
     let mut all = 0;
     let mut add = |text: &str| all = super::closures::hash_name(&format!("{all:x} {text}"));
     for unit in &ctx.program.units {
-        if ctx.program.library(unit.library).is_sdk || ctx.from_source.contains(&unit.library) {
+        if !of_program(ctx, unit.library) {
             continue;
         }
         let text = |span: dartforge_diagnostics::Span| &unit.source[span.start..span.end];

@@ -208,15 +208,23 @@ pub fn is_global(ctx: &Context, vid: VariableId) -> bool {
         )
 }
 
-/// Stable path of a top-level variable or static field (P2).
+/// Stable path of a top-level variable or static field (P2). In reloadable code that of an
+/// enum value ends with a number, which is no name of Dart: nothing else of the enum gets
+/// the path of a value that left, and a value that comes back gets the next number. The
+/// code of the earlier generations that is still alive reads the one it always read.
 fn variable_path(ctx: &Context, vid: VariableId) -> String {
     let v = &ctx.program.variables[vid.0 as usize];
-    format!(
+    let path = format!(
         "{}.{}.{}",
         crate::context::escape_str(&ctx.library_name(v.library)),
         crate::context::escape_str(&owner_in_symbol(ctx, v.class, v.extension)),
         crate::context::escape_str(ctx.symbol_name(v.name))
-    )
+    );
+    let enum_value = matches!(v.node, VariableRef::EnumConstant { .. });
+    if enum_value && ctx.reloadable && value_keys::of_program(ctx, v.library) {
+        return format!("{path}.{}", ctx.enum_names.number(&path));
+    }
+    path
 }
 
 /// Lazy getter of a global: `df.<path>`.

@@ -915,6 +915,7 @@ fn emit_ir_internal(
         ),
         None => (ctx, Vec::new()),
     };
+    let ctx = ctx.with_enum_names(llvm::refresh::EnumNames::new(&previous_enum_values));
     let front_duration = t_front.elapsed();
     let cpu_hir = dartforge_instrument::cpu_time();
 
@@ -928,7 +929,11 @@ fn emit_ir_internal(
         hir_module.made_classes = ctx.made_classes(previously_made);
         hir_module.live_members = native_world::live_members(&ctx, previously_live);
         hir_module.constant_slots = lower::constants::slots(&ctx, &hir_module);
-        llvm::refresh::add_deleted_values(&mut hir_module.constant_slots, previous_enum_values);
+        llvm::refresh::add_deleted_values(
+            &mut hir_module.constant_slots,
+            previous_enum_values,
+            &|class| ctx.is_enum_id(class),
+        );
     }
     hir_module.program_fields = ctx.program_fields();
     hir_module.sdk_records = sdk_module::sdk_records_of(ctx.program);

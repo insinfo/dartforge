@@ -162,6 +162,8 @@ pub struct Context<'a> {
     /// The ids of the program classes that had, in some generation of this
     /// session, a subtype that is not one any more ([`Self::has_strangers`]).
     former_supertypes: std::collections::BTreeSet<u32>,
+    /// On a reload, the numbers that the enum values of the earlier generations have.
+    pub enum_names: crate::llvm::refresh::EnumNames,
     /// The closed world of the program (`native_world.rs`): a program function or
     /// global outside it becomes a body that throws. `None`: no pruning
     /// (the SDK modules, `DARTFORGE_NO_PROGRAM_PRUNING=1`).
@@ -516,6 +518,7 @@ impl<'a> Context<'a> {
             te: crate::erasure::ExtensionTypes::default(),
             previous_ids: None,
             former_supertypes: Default::default(),
+            enum_names: Default::default(),
             debug_info: None,
             dwarf: false,
             stack_trace: false,
@@ -700,6 +703,21 @@ impl<'a> Context<'a> {
     /// program and may come back (`hir::Module::former_supertypes`).
     pub fn program_former_supertypes(&self) -> Vec<u32> {
         self.former_supertypes.iter().copied().collect()
+    }
+
+    /// On a reload, the numbers of the enum values of the earlier generations.
+    pub fn with_enum_names(mut self, names: crate::llvm::refresh::EnumNames) -> Self {
+        self.enum_names = names;
+        self
+    }
+
+    /// The program has an enum of class id `id`.
+    pub fn is_enum_id(&self, id: u32) -> bool {
+        let class = |i| dartforge_elements::model::ClassId(i as u32);
+        (self.program.classes.iter().enumerate()).any(|(i, c)| {
+            c.kind == dartforge_elements::model::ClassKind::Enum
+                && self.class_id_of(class(i)) == Some(id)
+        })
     }
 
     /// The ids of the program classes, `(id, library, class)`. On a
